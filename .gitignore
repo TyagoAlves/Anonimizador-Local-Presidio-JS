@@ -1,0 +1,11 @@
+# Backup local do protótipo inicial (mantido apenas no ambiente local)
+index.original.html
+
+# Temporários Python / sistema operacional / ambiente
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

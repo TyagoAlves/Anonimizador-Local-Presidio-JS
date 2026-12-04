@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Testes Automatizados — Anonimizador Local</title>
+<style>
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0b0e14; color: #e2e8f0; padding: 20px; max-width: 920px; margin: 0 auto; }
+  h1 { font-size: 1.2rem; margin-bottom: 10px; }
+  .summary { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-weight: 600; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+  .ok { color: #86efac; }
+  .fail { color: #fca5a5; }
+  .row { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: .85rem; }
+  .err { font-size: .78rem; color: #fca5a5; margin-top: 3px; font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+  <h1>Suíte de Testes Automatizados — Anonimizador Local (Presidio-JS)</h1>
+  <div id="summary" class="summary">Executando testes...</div>
+  <div id="results"></div>
+
+<script src="../js/crypto.js"></script>
+<script src="../js/detector.js"></script>
+<script src="../js/risk-analyzer.js"></script>
+<script src="../js/anonymizer.js"></script>
+<script src="../js/output-validator.js"></script>
+<script src="suite.js"></script>
+<script>
+  window.__TEST_REPORT__ = null;
+  (async () => {
+    const report = await window.PresidioLocal.TestSuite.runAll();
+    window.__TEST_REPORT__ = report;
+    const sumEl = document.getElementById("summary");
+    sumEl.textContent = `Resultado: ${report.passed}/${report.total} passaram · ${report.failed} falharam`;
+    sumEl.className = "summary " + (report.failed === 0 ? "ok" : "fail");
+    const resEl = document.getElementById("results");
+    report.results.forEach(r => {
+      const div = document.createElement("div");
+      div.className = "row";
+      div.innerHTML = `<span class="${r.ok ? "ok" : "fail"}">${r.ok ? "PASS" : "FAIL"}</span> — ${r.name}` +
+        (r.error ? `<div class="err">${r.error}</div>` : "");
+      resEl.appendChild(div);
+    });
+  })();
+</script>
+</body>
+</html>
