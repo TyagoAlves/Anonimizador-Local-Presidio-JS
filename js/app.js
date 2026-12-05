@@ -1,9 +1,11 @@
 /**
- * Controlador de UI — Integra Detector, Analisador de Risco, Anonimizador e Validador de Saída.
+ * Controlador de UI — consome o Pipeline do núcleo (Detector, Analisador de Risco,
+ * Anonimizador e Validador de Saída) e cuida apenas de apresentação e interação.
  *
  * Política fail-closed na interface:
- * - Se a validação de saída falhar ou ocorrer erro, o campo de saída é limpo e os botões
- *   Copiar / Baixar / Reverter são bloqueados (UI + guarda lógica).
+ * - Se a validação de saída falhar, o pipeline retornar erro ou ocorrer uma exceção
+ *   inesperada, o campo de saída é limpo e os botões Copiar / Baixar / Reverter são
+ *   bloqueados (UI + guarda lógica).
  * - Nunca exibe nem registra em console os dados sensíveis originais em mensagens de erro.
  * - Mapa de reversão é opt-in explícito e limpo automaticamente em mudanças de estado e saída da página.
  */
@@ -11,7 +13,7 @@
   "use strict";
 
   const ns = root.PresidioLocal;
-  const { Detector, RiskAnalyzer, Anonymizer, OutputValidator, Crypto } = ns;
+  const { Detector, Anonymizer, OutputValidator, Pipeline, Crypto } = ns;
 
   const inputEl = document.getElementById("inputText");
   const outputEl = document.getElementById("outputText");
@@ -29,6 +31,8 @@
   const btnDownload = document.getElementById("btnDownload");
   const btnRevert = document.getElementById("btnRevert");
   const btnWipeSession = document.getElementById("btnWipeSession");
+  const btnToggleHighlight = document.getElementById("btnToggleHighlight");
+  const sampleSelect = document.getElementById("sampleSelect");
 
   const activeEntities = new Set(Detector.ENTITIES.filter(e => e.defaultOn).map(e => e.id));
   let highlightMode = false;
@@ -38,6 +42,46 @@
     findings: [],
     reversalMap: null,
     mode: "tag"
+  };
+
+  // Cenários fictícios para demonstrar entidades e contextos diferentes.
+  // Nenhum dado aqui é real; CPF/CNPJ/cartão usam dígitos verificadores válidos.
+  const SAMPLE_SCENARIOS = {
+    atendimento: `Chamado #50042 - Atendimento Interno
+Conversei com Maria ontem sobre a conta do cliente.
+O responsável foi João e precisamos encaminhar para o departamento de Ana.
+Cliente: Maria Clara Souza | CPF: 529.982.247-25 | RG: 12.345.678-9
+Data de nascimento: 14/05/1991
+E-mail: maria.souza@empresa.com.br
+Telefone BR: (11) 98765-4321 | Intl: +1 415-555-2671
+Endereço: Rua das Flores, 123 - Centro, São Paulo - SP
+CEP: 01310-100 | Placa: ABC1D23
+Empresa (CNPJ): 11.222.333/0001-81
+Processo: 0001234-56.2024.8.26.0100
+IP de origem: 192.168.15.42
+Token informado: sk-live1234567890abcdef`,
+
+    contrato: `CONTRATO DE PRESTAÇÃO DE SERVIÇOS
+Contratante: João Batista Ferreira | CPF: 529.982.247-25
+Endereço: Rua das Flores, 123 - Centro, São Paulo - SP
+Contato: joao.ferreira@empresa.com.br | Telefone: (11) 98765-4321
+Contratada: Empresa Exemplo Ltda. | CNPJ: 11.222.333/0001-81
+Data de assinatura: 14/05/2024`,
+
+    log: `2024-05-14T09:12:33Z INFO inicio do processamento
+2024-05-14T09:12:34Z WARN usuario=maria.souza@empresa.com.br ip=192.168.15.42
+2024-05-14T09:12:35Z INFO cliente=Maria Clara Souza cpf=529.982.247-25
+2024-05-14T09:12:36Z INFO pagamento cartao=4532 0151 1283 0366
+2024-05-14T09:12:37Z DEBUG token=sk-live1234567890abcdef
+2024-05-14T09:12:38Z INFO fim do processamento`,
+
+    financeiro: `Fatura #2024-0514
+Cliente: Ana Paula Ribeiro | CPF: 529.982.247-25
+E-mail: ana.ribeiro@empresa.com.br
+Empresa: Empresa Exemplo Ltda. | CNPJ: 11.222.333/0001-81
+Cartão: 4532 0151 1283 0366 | Validade: 05/2027
+Endereço de cobrança: Rua das Flores, 123 - Centro, São Paulo - SP
+CEP: 01310-100 | Telefone: (11) 98765-4321`
   };
 
   function clearVolatileState() {
@@ -97,6 +141,7 @@
     let html = "";
     let cursor = 0;
     for (const f of findings) {
+      if (f.start < cursor) continue;
       html += escapeHtml(text.slice(cursor, f.start));
       html += `<span class="ent" title="${escapeHtml(f.entity)} (${Math.round(f.score * 100)}%)">${escapeHtml(f.value)}<span class="ent-tag">${escapeHtml(f.entity)}</span></span>`;
       cursor = f.end;
@@ -124,41 +169,88 @@
     });
   }
 
-  function renderRiskAndValidation(riskReport, validation) {
+  function renderRisk(riskReport) {
+    riskPanel.innerHTML = "";
+    if (!riskReport) {
+      const vazio = document.createElement("p");
+      vazio.className = "risk-empty";
+      vazio.textContent = "Processe um texto para ver a análise de risco.";
+      riskPanel.appendChild(vazio);
+      return;
+    }
+
+    const nivel = String(riskReport.level || "BAIXO").toUpperCase();
+    const head = document.createElement("div");
+    head.className = "risk-head";
+
+    const badge = document.createElement("span");
+    badge.className = "risk-badge risk-" + nivel.toLowerCase();
+    badge.textContent = "Risco " + nivel;
+
+    const contagens = document.createElement("span");
+    contagens.className = "risk-counts";
+    contagens.textContent =
+      `${riskReport.totalFindings} entidade(s) · ` +
+      `${riskReport.highSensitivityCount} de alta sensibilidade`;
+
+    head.append(badge, contagens);
+    riskPanel.appendChild(head);
+
+    const itens = [];
+    for (const w of riskReport.warnings || []) {
+      itens.push({ texto: w.message, tipo: w.severity === "high" ? "suspect" : "warning" });
+    }
+    for (const s of riskReport.unverifiedSuspects || []) {
+      itens.push({ texto: `Suspeita (${s.type}): ${s.reason}`, tipo: "suspect" });
+    }
+
+    if (itens.length === 0) {
+      const vazio = document.createElement("p");
+      vazio.className = "risk-empty";
+      vazio.textContent = "Nenhum aviso adicional para este texto. A ausência de avisos não garante ausência de dados pessoais.";
+      riskPanel.appendChild(vazio);
+      return;
+    }
+
+    const lista = document.createElement("ul");
+    lista.className = "risk-list";
+    for (const item of itens) {
+      const li = document.createElement("li");
+      li.className = "risk-item risk-item-" + item.tipo;
+      li.textContent = item.texto;
+      lista.appendChild(li);
+    }
+    riskPanel.appendChild(lista);
+  }
+
+  function renderValidation(validation, mode) {
     if (!validation) {
       validationBanner.className = "banner hidden";
       validationBanner.textContent = "";
-      riskPanel.innerHTML = "";
       return;
     }
 
     if (!validation.approved) {
       validationBanner.className = "banner banner-blocked";
-      const motivos = validation.reasons.map(r => `• [${r.code}] ${r.message}`).join("\n");
+      const motivos = (validation.reasons || []).map(r => `• [${r.code}] ${r.message}`).join("\n");
       validationBanner.textContent =
-        "SAÍDA BLOQUEADA (Fail-Closed) — Cópia, download e reversão foram impedidos:\n" + motivos;
-    } else {
-      const modeInfo = Anonymizer.MODES[opSelect.value];
-      validationBanner.className = "banner banner-ok";
-      validationBanner.textContent =
-        `Validação concluída (${modeInfo.category}) — sem vazamentos residuais detectados. ` +
-        "Atenção: ausência de detecções não prova ausência total de dados pessoais; revise antes de enviar para IA.";
-    }
-
-    if (!riskReport) {
-      riskPanel.innerHTML = "";
+        "SAÍDA BLOQUEADA (Fail-Closed) — cópia, download e reversão foram impedidos:\n" + motivos;
       return;
     }
 
-    const lines = [];
-    lines.push(`Nível de risco avaliado: ${riskReport.level} | Entidades: ${riskReport.totalFindings} | Alta sensibilidade: ${riskReport.highSensitivityCount}`);
-    for (const w of riskReport.warnings || []) {
-      lines.push(`• ${w.message}`);
-    }
-    for (const s of riskReport.unverifiedSuspects || []) {
-      lines.push(`• Suspeita (${s.type}, pos. ${s.start}–${s.end}): ${s.reason}`);
-    }
-    riskPanel.textContent = lines.join("\n");
+    const modoInfo = Anonymizer.MODES[mode] || { category: "PROCESSAMENTO" };
+    validationBanner.className = "banner banner-ok";
+    validationBanner.textContent =
+      `Validação concluída (${modoInfo.category}) — sem vazamentos residuais detectados. ` +
+      "Atenção: ausência de detecções não prova ausência total de dados pessoais; revise antes de enviar para IA.";
+  }
+
+  function falhaFechada(validation) {
+    // Fail-closed: limpar saída, limpar mapa e impedir qualquer caminho de cópia/download.
+    lastState = { approved: false, outputText: "", findings: [], reversalMap: null, mode: opSelect.value };
+    outputEl.value = "";
+    setReleaseControlsEnabled(false, false);
+    renderValidation(validation, opSelect.value);
   }
 
   async function executar() {
@@ -170,7 +262,8 @@
       outputEl.value = "";
       renderFindings([]);
       renderHighlight("", []);
-      renderRiskAndValidation(null, null);
+      renderRisk(null);
+      renderValidation(null, opSelect.value);
       statusMsg.textContent = "Aguardando texto...";
       return;
     }
@@ -179,48 +272,46 @@
     const allowReversal = mode === "tag_num" && allowReversalEl.checked === true;
     const t0 = performance.now();
 
-    let detected = [];
-    let riskReport = null;
-    let anonResult = null;
-    let pipelineError = null;
-
+    let result;
     try {
-      detected = Detector.detect(txt, {
+      result = await Pipeline.run(txt, {
+        mode,
+        allowReversal,
         enabledEntities: activeEntities,
         customTerms: customTermsEl.value
       });
-      riskReport = RiskAnalyzer.analyzeRisk(txt, detected, { mode, allowReversal });
-      anonResult = await Anonymizer.anonymize(txt, detected, { mode, allowReversal });
     } catch (err) {
-      pipelineError = {
-        code: (err && err.code) || "PROCESSING_ERROR",
-        message: (err && err.message) || "Erro seguro durante o processamento."
-      };
+      // Pipeline.run só lança TypeError para entrada não-string; ainda assim a UI
+      // nunca deve liberar saída após uma exceção inesperada.
+      const validation = OutputValidator.validateOutput({
+        originalText: txt,
+        outputText: null,
+        findings: [],
+        mode,
+        pipelineError: { code: "UI_PIPELINE_ERROR", message: "Falha inesperada na interface." }
+      });
+      renderRisk(null);
+      renderFindings([]);
+      renderHighlight(txt, []);
+      falhaFechada(validation);
+      statusMsg.textContent = "Bloqueado por falha inesperada na interface (fail-closed).";
+      return;
     }
 
-    const validation = OutputValidator.validateOutput({
-      originalText: txt,
-      outputText: anonResult ? anonResult.text : null,
-      findings: anonResult ? anonResult.findings : detected,
-      mode,
-      enabledEntities: activeEntities,
-      customTerms: customTermsEl.value,
-      pipelineError,
-      riskReport
-    });
-
     const ms = (performance.now() - t0).toFixed(1);
-    renderRiskAndValidation(riskReport, validation);
+    const detected = result.findings || [];
+    const anonResult = result.anonymized;
 
-    if (!validation.approved) {
-      // Fail-closed: limpar saída, limpar mapa e impedir qualquer caminho de cópia/download
+    renderRisk(result.risk);
+    renderValidation(result.validation, result.mode);
+
+    if (!result.approved || !anonResult) {
       if (anonResult && anonResult.reversalMap) {
         Anonymizer.clearReversalMap(anonResult.reversalMap);
       }
-      outputEl.value = "";
-      renderFindings(anonResult ? anonResult.findings : []);
+      falhaFechada(result.validation);
+      renderFindings(anonResult ? anonResult.findings : detected);
       renderHighlight(txt, detected);
-      setReleaseControlsEnabled(false, false);
       statusMsg.textContent = `Bloqueado pela política fail-closed (${ms} ms).`;
       return;
     }
@@ -230,7 +321,7 @@
       outputText: anonResult.text,
       findings: anonResult.findings,
       reversalMap: anonResult.reversalMap,
-      mode
+      mode: result.mode
     };
 
     outputEl.value = anonResult.text;
@@ -256,27 +347,25 @@
   allowReversalEl.addEventListener("change", executar);
 
   customTermsEl.addEventListener("input", () => {
+    clearVolatileState();
+    setReleaseControlsEnabled(false, false);
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(executar, 240);
   });
 
   document.getElementById("btnRun").addEventListener("click", executar);
 
-  document.getElementById("btnSample").addEventListener("click", () => {
-    inputEl.value =
-`Chamado #50042 - Atendimento Interno
-Conversei com Maria ontem sobre a conta do cliente.
-O responsável foi João e precisamos encaminhar para o departamento de Ana.
-Cliente: Maria Clara Souza | CPF: 529.982.247-25 | RG: 12.345.678-9
-Data de nascimento: 14/05/1991
-E-mail: maria.souza@empresa.com.br
-Telefone BR: (11) 98765-4321 | Intl: +1 415-555-2671
-Endereço: Rua das Flores, 123 - Centro, São Paulo - SP
-CEP: 01310-100 | Placa: ABC1D23
-Empresa (CNPJ): 11.222.333/0001-81
-Processo: 0001234-56.2024.8.26.0100
-IP de origem: 192.168.15.42
-Token informado: sk-live1234567890abcdef`;
+  sampleSelect.addEventListener("change", () => {
+    const cenario = SAMPLE_SCENARIOS[sampleSelect.value];
+    if (!cenario) return;
+    inputEl.value = cenario;
+    customTermsEl.value = "";
+    if (highlightMode) {
+      highlightMode = false;
+      inputEl.classList.remove("hidden");
+      highlightEl.classList.add("hidden");
+      btnToggleHighlight.textContent = "Ver destaques";
+    }
     executar();
   });
 
@@ -284,6 +373,7 @@ Token informado: sk-live1234567890abcdef`;
     inputEl.value = "";
     customTermsEl.value = "";
     allowReversalEl.checked = false;
+    sampleSelect.value = "";
     clearVolatileState();
     executar();
   });
@@ -334,7 +424,7 @@ Token informado: sk-live1234567890abcdef`;
     }
   });
 
-  document.getElementById("btnToggleHighlight").addEventListener("click", (e) => {
+  btnToggleHighlight.addEventListener("click", (e) => {
     highlightMode = !highlightMode;
     inputEl.classList.toggle("hidden", highlightMode);
     highlightEl.classList.toggle("hidden", !highlightMode);
@@ -355,6 +445,7 @@ Token informado: sk-live1234567890abcdef`;
     }
     try {
       inputEl.value = await f.text();
+      sampleSelect.value = "";
       executar();
     } catch (_) {
       statusMsg.textContent = "Falha ao ler o arquivo selecionado. Nenhum conteúdo foi processado.";
@@ -379,4 +470,5 @@ Token informado: sk-live1234567890abcdef`;
   renderChips();
   updateReversalVisibility();
   setReleaseControlsEnabled(false, false);
+  renderRisk(null);
 })(window);

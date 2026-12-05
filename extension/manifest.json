@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Anonimizador Local — Proteção de Prompt",
+  "version": "0.1.0",
+  "description": "Detecta, anonimiza e valida dados sensíveis localmente antes de enviar um prompt para serviços de IA. Sem rede e sem backend.",
+  "minimum_chrome_version": "102",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "vendor/crypto.js",
+        "vendor/detector.js",
+        "vendor/risk-analyzer.js",
+        "vendor/anonymizer.js",
+        "vendor/output-validator.js",
+        "vendor/pipeline.js",
+        "content/overlay.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": []
+}

@@ -1,8 +1,8 @@
 # Revisão Técnica — Achados, Correções e Riscos Residuais
 
-Revisão do código no commit `dd2df37`, com foco em **detecção (falsos negativos/positivos)**, **independência da validação**, **fail-closed** e **superfície do navegador**. Este documento registra o que foi encontrado, o que foi corrigido e o que permanece como risco conhecido.
+Revisão do código a partir do commit `dd2df37`, com foco em **detecção (falsos negativos/positivos)**, **independência da validação**, **fail-closed**, **superfície do navegador** e **apresentação do produto**. Este documento registra o que foi encontrado, o que foi corrigido e o que permanece como risco conhecido.
 
-> A aprovação da suíte (`54/54`) valida apenas os cenários cobertos. Não é prova de detecção universal nem de segurança para produção.
+> A aprovação da suíte (`64/64`) valida apenas os cenários cobertos. Não é prova de detecção universal nem de segurança para produção.
 
 ---
 
@@ -75,9 +75,9 @@ Todas as regras passam a rodar sobre a visão normalizada; provedores NER extern
 
 ### 1.8 Validador dependente das mesmas regras do Detector
 
-**Achado.** As verificações de emergência cobriam documentos, tokens e chave privada, mas não e-mail, CEP, IP e telefone — justamente classes em que o Detector poderia ter falso negativo.
+**Achado.** As verificações de emergência cobriam documentos, tokens e chave privada, mas não e-mail, CEP, IP e telefone — justamente classes em que o Detector poderia ter falso negativo. Além disso, os checksums de CPF/CNPJ/Luhn eram chamados diretamente do Detector: um bug de regex/regra poderia se reproduzir no validador.
 
-**Correção.** Checagens independentes por regex adicionadas para `EMAIL`, e-mail ofuscado, `CEP`, IPv4 e telefone formatado, com códigos de motivo próprios (`LEAK_*`).
+**Correção.** Checagens independentes por regex para `EMAIL`, e-mail ofuscado, `CEP`, IPv4 e telefone formatado, com códigos de motivo próprios (`LEAK_*`). Na rodada atual, os checksums de CPF, CNPJ e Luhn foram **reimplementados dentro de `js/output-validator.js`**, sem reutilizar funções do Detector, e foi adicionada a checagem `LEAK_PROCESSO`. A revarredura com o Detector continua existindo como uma segunda camada (defesa em profundidade), mas não é mais a única barreira.
 
 ### 1.9 Superfície do navegador
 
@@ -108,16 +108,33 @@ Todas as regras passam a rodar sobre a visão normalizada; provedores NER extern
 
 Telefones formatados agora usam tabela de DDDs válidos; números com DDD inexistente recebem score baixo e não são aceitos quando sem máscara.
 
+### 1.11 Rodada de produto e núcleo compartilhado (Etapa 1)
+
+**Achados.** A orquestração `detectar → risco → anonimizar → validar` vivia em `js/app.js`; interface e testes duplicavam a sequência. A análise de risco era exibida como texto corrido, sem hierarquia visual, e não havia cenários de exemplo. A extensão de navegador ainda não existia.
+
+**Correções.**
+
+- `js/pipeline.js`: facade `PresidioLocal.Pipeline.run(texto, opções)` sem DOM e sem rede. Falhas internas não lançam exceção: viram `error` e a validação bloqueia a saída; apenas entrada não-string lança `TypeError`.
+- `js/app.js`: passou a consumir o pipeline; risco com badge (`BAIXO`/`MEDIO`/`ALTO`), contagens, avisos e suspeitas em lista; quatro cenários fictícios de exemplo; `aria-live` no status e no banner; exceção inesperada de UI também cai em fail-closed.
+- `js/output-validator.js`: checksums independentes e `LEAK_PROCESSO` (ver 1.8).
+- `tests/suite.js`: **64 testes**, incluindo o contrato do pipeline e uma prova de independência que zera `PresidioLocal.Detector` antes de chamar `runIndependentChecks`.
+- `extension/`: esqueleto MV3 com painel em Shadow DOM fechado, sem rede e sem `storage`, reutilizando o núcleo via `extension/vendor/`. `tools/sync_extension_core.py --check` impede drift no CI.
+- `tools/capture_screenshots.py`: capturas do README reproduzíveis em headless, com dados fictícios.
+
+**Limite.** O Shadow DOM fechado isola CSS e eventos da interface da extensão, mas o campo de texto pertence à página hospedeira, que pode ler o que for digitado nele. Ele **não é uma fronteira de segurança**, e a extensão não altera o campo automaticamente: o usuário revisa e copia a saída validada.
+
 ---
 
 ## 2. Suíte de testes
 
-- De **25** para **54** testes: positivos, negativos, adversariais (evasão por zero-width/largura total), sobreposição, mascaramento, reversão, HMAC (determinismo/rotação/domínio), fail-closed, validador independente e volume.
-- Runner `tests/run_tests.py` agora localiza Edge/Chrome/Chromium (ou `ANON_BROWSER`) e escolhe porta CDP livre, em vez de assumir caminho fixo do Edge e porta `9240`.
+- De **25** para **64** testes: positivos, negativos, adversariais (evasão por zero-width/largura total), sobreposição, mascaramento, reversão, HMAC (determinismo/rotação/domínio), fail-closed, validador independente, volume e contrato do núcleo compartilhado.
+- Todos os testes de fluxo passam pela facade `PresidioLocal.Pipeline.run`, a mesma consumida pela interface web e pela extensão. O contrato público deixa de ser um caminho separado dos testes.
+- Prova de independência: um teste zera `PresidioLocal.Detector` e confirma que `OutputValidator.runIndependentChecks` ainda sinaliza CPF, CNPJ e cartão válidos; outro confirma que documentos com checksum inválido não geram falso positivo.
+- Runner `tests/run_tests.py` localiza Edge/Chrome/Chromium (ou `ANON_BROWSER`) e escolhe porta CDP livre, em vez de assumir caminho fixo do Edge e porta `9240`.
 
 ```bash
 python tests/run_tests.py
-# TOTAL: 54 | PASS: 54 | FAIL: 0
+# TOTAL: 64 | PASS: 64 | FAIL: 0
 ```
 
 ---
@@ -134,6 +151,10 @@ python tests/run_tests.py
 | Mascaramento parcial | Reidentificação por correlação | Aprovado com ressalva (`PARTIAL_MASKING_RESIDUAL`) por decisão de usabilidade. |
 | Chave HMAC por sessão | Correlação entre sessões impossível | Decisão de privacidade; pseudônimos não são estáveis após recarregar a página. |
 | Ambiente do navegador | Fora do controle da aplicação | Extensões e malware podem ler o DOM; CSP reduz rede, mas não elimina esse vetor. |
+| Shadow DOM da extensão | Fronteira apenas visual | Isola CSS/eventos da interface, mas o campo de texto pertence ao site hospedeiro, que pode ler o conteúdo digitado. A proteção efetiva é revisar/copiar a saída. |
+| Captura automática na extensão | Frágil a mudanças de DOM | A seleção do "maior campo visível" depende do layout dos sites; texto colado continua funcionando. |
+| Núcleo vendorizado | Divergência silenciosa | `tools/sync_extension_core.py --check` no CI impede drift entre `js/` e `extension/vendor/`. |
+| Termos personalizados | Persistência acidental | Não há armazenamento: os termos vivem apenas no campo da sessão e são limpos ao sair. Persistência em `localStorage` foi rejeitada por padrão. |
 | Volume alto | Desempenho | Limite de 5 MB; o custo é linear por regra, mas entradas muito grandes aumentam a latência. |
 
 ---
@@ -142,11 +163,13 @@ python tests/run_tests.py
 
 | Item | Status |
 | :--- | :--- |
-| **S1 — Fortalecimento do núcleo** | Concluído nesta rodada: 54 testes, casos adversariais, defesa de sobreposição, validador independente. |
+| **Etapa 1 — Produto e núcleo compartilhado** | Concluída nesta rodada: facade `Pipeline.run`, risco estruturado, cenários de exemplo, acessibilidade (`aria-live`), CI e capturas reproduzíveis. |
+| **S1 — Fortalecimento do núcleo** | Concluído: 64 testes, casos adversariais, defesa de sobreposição, validador independente (checksums próprios) e `LEAK_PROCESSO`. |
 | **S2 — Detecção contextual brasileira** | Parcial: endereço, processo CNJ, matrícula/conselhos, nomes em caixa baixa. Falta NER e quase-identificadores. |
 | **S3 — Processamento de documentos** | Não iniciado: PDF/DOCX/CSV/JSON estruturado. |
 | **S4 — NER local** | Ponto de extensão existe (`registerNerProvider`), modelo não integrado. |
 | **S5 — Auditoria de segurança** | Parcial: revisão de código, CSP e testes de vazamento do validador. Falta revisão independente externa. |
+| **Segunda interface — extensão MV3** | Esqueleto funcional: núcleo vendorizado, painel em Shadow DOM fechado, sem rede/storage. Falta teste em páginas reais e empacotamento. |
 
 ---
 
@@ -154,6 +177,7 @@ python tests/run_tests.py
 
 1. **S3**: parser de JSON/CSV que preserve estrutura e anonimize apenas valores; extração de texto de PDF/DOCX sem dependências externas é o maior esforço.
 2. **S4**: avaliar modelo NER leve executável localmente (WASM/ONNX) mantendo a política offline e o fail-closed.
-3. **Validador**: ampliar checagens independentes para padrões CNJ e endereço, hoje dependentes do Detector.
-4. **Testes**: casos com homóglifos de letras (documentando o limite) e *fuzzing* de findings malformados.
-5. **Publicação**: decidir se a 5 MB de upload e a CSP `'unsafe-inline'` para estilos permanecem (a CSP atual permite estilos inline por causa do CSS embutido na página).
+3. **Validador**: ampliar checagens independentes para padrões de endereço e telefone, hoje dependentes do Detector; manter a reimplementação de checksums como requisito de independência.
+4. **Testes**: casos com homóglifos de letras (documentando o limite), *fuzzing* de findings malformados e testes do pipeline com entradas extremas.
+5. **Extensão**: testar a captura em ChatGPT/Claude/Gemini reais, documentar seletores frágeis e avaliar um botão de "copiar e substituir" com confirmação explícita, sem manipular o estado do React silenciosamente.
+6. **Publicação**: decidir se o limite de 5 MB e a CSP `'unsafe-inline'` para estilos permanecem (a CSP atual permite estilos inline por causa do CSS embutido na página).

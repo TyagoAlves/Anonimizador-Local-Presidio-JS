@@ -259,12 +259,72 @@
   }
 
   .risk-box {
-    font-size: .76rem;
+    font-size: .78rem;
     color: var(--muted);
-    white-space: pre-wrap;
     line-height: 1.5;
-    margin-bottom: 10px;
+    margin-bottom: 12px;
   }
+
+  .risk-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .risk-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: .74rem;
+    font-weight: 700;
+    letter-spacing: .3px;
+    border: 1px solid transparent;
+  }
+  .risk-badge::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .risk-baixo { color: #6ee7b7; background: rgba(63, 134, 98, 0.16); border-color: rgba(63, 134, 98, 0.4); }
+  .risk-medio { color: #fcd34d; background: rgba(199, 146, 56, 0.16); border-color: rgba(199, 146, 56, 0.45); }
+  .risk-alto { color: #fca5a5; background: rgba(185, 78, 78, 0.18); border-color: rgba(239, 68, 68, 0.5); }
+  body[data-theme="light"] .risk-baixo { color: #166534; }
+  body[data-theme="light"] .risk-medio { color: #92400e; }
+  body[data-theme="light"] .risk-alto { color: #991b1b; }
+
+  .risk-counts { font-size: .76rem; color: var(--muted); }
+
+  .risk-list { list-style: none; display: flex; flex-direction: column; gap: 5px; }
+  .risk-item {
+    position: relative;
+    padding: 7px 10px 7px 26px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--input-bg);
+    font-size: .77rem;
+  }
+  .risk-item::before {
+    content: "•";
+    position: absolute;
+    left: 10px;
+    top: 6px;
+    font-weight: 700;
+  }
+  .risk-item-warning { color: var(--muted); }
+  .risk-item-suspect {
+    color: #fcd34d;
+    border-color: rgba(199, 146, 56, 0.4);
+    background: rgba(199, 146, 56, 0.1);
+  }
+  body[data-theme="light"] .risk-item-suspect { color: #92400e; }
+  .risk-empty { font-size: .77rem; color: var(--muted); }
+
+  .sample-select { max-width: 250px; }
 
   .stats-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
   .status-msg { font-size: .78rem; color: var(--muted); }
@@ -326,7 +386,14 @@
         </div>
 
         <div class="control-group">
-          <button id="btnSample">Inserir exemplo</button>
+          <label for="sampleSelect">Exemplo:</label>
+          <select id="sampleSelect" class="sample-select">
+            <option value="">Escolher cenário...</option>
+            <option value="atendimento">Atendimento ao cliente</option>
+            <option value="contrato">Contrato com endereço</option>
+            <option value="log">Log técnico</option>
+            <option value="financeiro">Dados financeiros</option>
+          </select>
           <button id="btnClear">Limpar</button>
           <button class="btn-primary" id="btnRun">Processar</button>
         </div>
@@ -343,7 +410,7 @@
       <div class="chips" id="entityChips"></div>
     </section>
 
-    <div id="validationBanner" class="banner hidden"></div>
+    <div id="validationBanner" class="banner hidden" role="status" aria-live="polite"></div>
 
     <section class="grid">
       <div class="card pane">
@@ -372,10 +439,10 @@
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="riskCard">
       <div class="stats-row">
         <span class="pane-title">Análise de Risco &amp; Detecções</span>
-        <span class="status-msg" id="statusMsg">Aguardando texto...</span>
+        <span class="status-msg" id="statusMsg" role="status" aria-live="polite">Aguardando texto...</span>
       </div>
       <div id="riskPanel" class="risk-box"></div>
       <div class="table-wrap">
@@ -402,6 +469,7 @@
 <script src="js/risk-analyzer.js"></script>
 <script src="js/anonymizer.js"></script>
 <script src="js/output-validator.js"></script>
+<script src="js/pipeline.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -29,8 +29,9 @@ O processamento acontece localmente no navegador. A aplicação não depende de 
 - **Normalização defensiva:** tratamento de caracteres invisíveis, homóglifos numéricos e Unicode NFKC.
 - **Análise de risco:** avaliação de confiança e identificação de possíveis informações não classificadas.
 - **Múltiplas estratégias:** anonimização, mascaramento e pseudonimização.
-- **Validação independente:** revarredura da saída antes de disponibilizá-la.
+- **Validação independente:** checksums de CPF/CNPJ/Luhn reimplementados no validador, além da revarredura da saída antes de liberá-la.
 - **Falha segura:** operações críticas são bloqueadas quando os mecanismos necessários não estão disponíveis.
+- **Núcleo reutilizável:** o pipeline pode ser consumido pela interface web, pelos testes e por uma extensão de navegador.
 
 ## Demonstração
 
@@ -72,11 +73,12 @@ O resultado efetivo depende das entidades detectadas, das regras aplicadas e do 
 
 ## Arquitetura
 
-A aplicação utiliza quatro componentes independentes, organizados em um fluxo de processamento:
+A aplicação utiliza quatro componentes independentes, orquestrados por um pipeline sem dependência de DOM:
 
 ```mermaid
 flowchart TD
-    A["Texto de entrada"] --> B["detector.js"]
+    A["Texto de entrada"] --> P["pipeline.js"]
+    P --> B["detector.js"]
     B --> C["risk-analyzer.js"]
     C --> D["anonymizer.js"]
     D --> E["crypto.js"]
@@ -90,16 +92,37 @@ flowchart TD
 
 | Componente | Arquivo | Responsabilidade |
 |---|---|---|
+| Pipeline | `js/pipeline.js` | Orquestra as etapas e converte falhas internas em bloqueio fail-closed. |
 | Detector | `js/detector.js` | Identificação de entidades sensíveis e normalização defensiva. |
 | Analisador de Risco | `js/risk-analyzer.js` | Avaliação de confiança e suspeitas não classificadas. |
 | Anonimizador | `js/anonymizer.js` | Aplicação das estratégias de transformação. |
-| Validador de Saída | `js/output-validator.js` | Revarredura independente e bloqueio de saídas inseguras. |
+| Validador de Saída | `js/output-validator.js` | Revarredura independente, checksums próprios e bloqueio de saídas inseguras. |
 
 Componentes auxiliares:
 
 - `js/crypto.js`: implementação de HMAC-SHA-256 usando Web Crypto API.
-- `js/app.js`: controle da interface e integração dos componentes.
+- `js/app.js`: controle da interface e apresentação dos resultados.
 - `index.html`: interface web, incluindo modos claro e escuro.
+
+### API do núcleo
+
+O pipeline é exposto sem depender do DOM:
+
+```javascript
+const resultado = await PresidioLocal.Pipeline.run(texto, {
+  mode: "tag",
+  enabledEntities: new Set(["CPF", "EMAIL"]),
+  customTerms: "ProjetoX"
+});
+
+resultado.approved;      // true somente se a validação liberar a saída
+resultado.anonymized;    // null quando a saída é bloqueada
+resultado.risk;          // nível, contagens, avisos e suspeitas
+resultado.validation;    // status e motivos de bloqueio
+```
+
+Falhas internas não lançam exceção: viram `resultado.error` e a validação bloqueia a saída. A única exceção prevista é `TypeError` para entrada que não seja string, indicando erro de programação do chamador.
+
 
 ### Normalização defensiva
 
@@ -227,9 +250,17 @@ Após o processamento, revise a análise de risco e a saída validada antes de c
 
 O modo HMAC-SHA-256 depende de `window.crypto.subtle`. Alguns navegadores exigem contexto seguro, como HTTPS ou localhost. Quando o recurso não estiver disponível, a operação é bloqueada por meio do mecanismo fail-closed.
 
+## Extensão de navegador (protótipo)
+
+A pasta [`extension/`](extension/README.md) contém um esqueleto MV3 que reutiliza exatamente o mesmo núcleo da aplicação web, copiado para `extension/vendor/` e verificado pelo CI. O painel flutuante captura o texto de um campo do ChatGPT, Claude ou Gemini, executa o pipeline localmente e libera a cópia somente após a validação fail-closed.
+
+- Sem rede, sem `chrome.storage`, sem `localStorage` e sem telemetria.
+- O campo da página hospedeira não é modificado: o usuário revisa e copia a saída validada.
+- O Shadow DOM fechado isola a interface da extensão, mas **não é uma fronteira de segurança** contra a página. O site ainda pode ler o que for digitado diretamente nele.
+
 ## Testes
 
-O projeto possui uma suíte declarada de **54 testes**, incluindo cenários positivos, negativos, adversariais e de falha segura.
+O projeto possui uma suíte declarada de **64 testes**, incluindo cenários positivos, negativos, adversariais, de falha segura, do contrato público do pipeline e da independência dos checksums do validador.
 
 ### Executar no navegador
 
@@ -253,11 +284,11 @@ O runner:
 - Seleciona uma porta CDP disponível.
 - Executa os testes automatizados.
 
-**Importante:** uma aprovação de 54/54 testes valida somente os cenários cobertos pela suíte. Não comprova detecção universal de dados pessoais nem segurança absoluta.
+**Importante:** uma aprovação de 64/64 testes valida somente os cenários cobertos pela suíte. Não comprova detecção universal de dados pessoais nem segurança absoluta.
 
 ### Integração contínua
 
-O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa a suíte a cada push em `main` e em pull requests, usando Chrome headless em Ubuntu. O processo é o mesmo do comando local, sem serviços externos além da instalação do navegador.
+O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa a suíte a cada push em `main` e em pull requests, usando Chrome headless em Ubuntu. O processo é o mesmo do comando local, sem serviços externos além da instalação do navegador. O mesmo workflow verifica se o núcleo vendorizado da extensão continua sincronizado com `js/`.
 
 ## Estrutura do projeto
 
@@ -270,7 +301,15 @@ O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa 
 │   ├── risk-analyzer.js
 │   ├── anonymizer.js
 │   ├── output-validator.js
+│   ├── pipeline.js
 │   └── app.js
+├── extension/
+│   ├── manifest.json
+│   ├── content/
+│   └── vendor/            # cópias geradas de js/*.js
+├── tools/
+│   ├── sync_extension_core.py
+│   └── capture_screenshots.py
 ├── tests/
 │   ├── suite.js
 │   ├── tests.html

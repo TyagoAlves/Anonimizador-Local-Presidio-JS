@@ -23,29 +23,19 @@
     return Array.from(new Set(findings.map(f => f.entity))).sort();
   }
 
+  // Todos os testes de fluxo usam a mesma facade da interface web e da extensão,
+  // para que o contrato público do núcleo seja exercitado continuamente.
   async function pipeline(text, options = {}) {
-    const mode = options.mode || "tag";
-    const allowReversal = options.allowReversal === true;
-    const findings = Detector.detect(text, {
-      enabledEntities: options.enabledEntities,
-      customTerms: options.customTerms
-    });
-    const risk = RiskAnalyzer.analyzeRisk(text, findings, { mode, allowReversal });
-    const anon = await Anonymizer.anonymize(text, findings, {
-      mode,
-      allowReversal,
-      cryptoProvider: options.cryptoProvider
-    });
-    const validation = OutputValidator.validateOutput({
-      originalText: text,
-      outputText: anon.text,
-      findings: anon.findings,
-      mode,
-      enabledEntities: options.enabledEntities,
-      customTerms: options.customTerms,
-      riskReport: risk
-    });
-    return { findings, risk, anon, validation };
+    const res = await ns.Pipeline.run(text, options);
+    return {
+      findings: res.findings,
+      risk: res.risk,
+      anon: res.anonymized,
+      validation: res.validation,
+      approved: res.approved,
+      error: res.error,
+      mode: res.mode
+    };
   }
 
   function motivoBloqueio(validation) {
@@ -638,6 +628,119 @@
         assert(f.filter(x => x.entity === "CPF").length === 300, "CPFs em entrada grande não detectados integralmente");
         assert(f.filter(x => x.entity === "EMAIL").length === 300, "E-mails em entrada grande não detectados integralmente");
         assert(ms < 15000, "Detecção lenta demais: " + ms.toFixed(0) + " ms");
+      }
+    },
+
+    // ==================== FACADE PIPELINE / NÚCLEO COMPARTILHADO ====================
+    {
+      name: "Pipeline.run expõe o contrato completo e aprova saída limpa",
+      run: async () => {
+        const res = await ns.Pipeline.run("CPF 529.982.247-25", { mode: "tag" });
+        assert(res.approved === true, "Saída limpa não aprovada: " + motivoBloqueio(res.validation));
+        assert(res.mode === "tag" && res.allowReversal === false, "Metadados de modo incorretos");
+        assert(res.text === "CPF 529.982.247-25", "Texto de entrada foi alterado no resultado");
+        assert(res.findings.some(f => f.entity === "CPF"), "Findings ausentes no resultado");
+        assert(res.risk && typeof res.risk.level === "string", "Relatório de risco ausente");
+        assert(res.anonymized && res.anonymized.text === "CPF <CPF>", "Saída anonimizada inesperada");
+        assert(res.error === null, "Pipeline limpo retornou erro");
+        assert(res.validation.status === "LIBERADO_COM_RESSALVA", "Status de validação inesperado");
+      }
+    },
+    {
+      name: "Pipeline.run converte bloqueio de risco em approved=false sem lançar exceção",
+      run: async () => {
+        const res = await ns.Pipeline.run("O salário do cargo é confidencial.");
+        assert(res.approved === false, "Pipeline liberou saída com contexto sensível não resolvido");
+        assert(res.validation.approved === false && res.validation.status === "BLOQUEADO", "Validação inconsistente");
+        assert(res.risk.level === "ALTO", "Risco deveria ser ALTO");
+      }
+    },
+    {
+      name: "Pipeline.run transforma falha criptográfica em pipelineError sem fallback",
+      run: async () => {
+        const res = await ns.Pipeline.run("CPF 529.982.247-25", { mode: "hmac", cryptoProvider: null });
+        assert(res.approved === false, "Falha criptográfica não bloqueou a saída");
+        assert(res.anonymized === null, "Anonimizador produziu saída sem provedor criptográfico");
+        assert(res.error && res.error.code === "CRYPTO_UNAVAILABLE", "Código de erro inesperado: " + JSON.stringify(res.error));
+        assert(res.validation.reasons.some(r => r.code === "CRYPTO_UNAVAILABLE"), "Motivo de bloqueio criptográfico ausente");
+        assert(!JSON.stringify(res.error).includes("529.982.247-25"), "Erro do pipeline vazou dado sensível");
+      }
+    },
+    {
+      name: "Pipeline.run respeita entidades desabilitadas",
+      run: async () => {
+        const habilitadas = new Set(Detector.ENTITIES.filter(e => e.id !== "PESSOA").map(e => e.id));
+        const res = await ns.Pipeline.run("Maria Clara Souza", { enabledEntities: habilitadas });
+        assert(!res.findings.some(f => f.entity === "PESSOA"), "PESSOA detectada apesar de desabilitada");
+        assert(res.anonymized.text === "Maria Clara Souza", "Texto alterado sem entidade habilitada");
+        assert(res.approved === true, "Saída sem detecções foi bloqueada: " + motivoBloqueio(res.validation));
+      }
+    },
+    {
+      name: "Pipeline.run aplica termos personalizados até a validação da saída",
+      run: async () => {
+        const res = await ns.Pipeline.run("O ProjetoX deve ser tratado.", { customTerms: "ProjetoX" });
+        assert(res.findings.some(f => f.entity === "CUSTOM"), "Termo personalizado não detectado");
+        assert(res.anonymized.text.includes("<CUSTOM>"), "Termo personalizado não substituído: " + res.anonymized.text);
+        assert(res.approved === true, "Saída com termo personalizado bloqueada: " + motivoBloqueio(res.validation));
+      }
+    },
+    {
+      name: "Pipeline.run preserva o comportamento do modo mask",
+      run: async () => {
+        const res = await ns.Pipeline.run("CPF 529.982.247-25", { mode: "mask" });
+        assert(res.anonymized.text === "CPF ***.***.***-25", "Máscara inesperada: " + res.anonymized.text);
+        assert(res.approved === true, "Máscara correta bloqueada: " + motivoBloqueio(res.validation));
+        assert(res.risk.warnings.some(w => w.code === "PARTIAL_MASKING_RESIDUAL"), "Aviso de mascaramento parcial ausente");
+      }
+    },
+    {
+      name: "Pipeline.run rejeita entrada não-string e normaliza modo desconhecido",
+      run: async () => {
+        let threw = false;
+        try { await ns.Pipeline.run(null); } catch (err) { threw = err instanceof TypeError; }
+        assert(threw, "Pipeline aceitou entrada não-string");
+
+        const res = await ns.Pipeline.run("CPF 529.982.247-25", { mode: "modo-inexistente" });
+        assert(res.mode === "tag", "Modo desconhecido não caiu para tag");
+        assert(res.anonymized.text === "CPF <CPF>", "Fallback de modo não aplicou tag");
+      }
+    },
+
+    // ==================== INDEPENDÊNCIA DO VALIDADOR ====================
+    {
+      name: "Checksums independentes detectam CPF/CNPJ/cartão válidos mesmo sem Detector",
+      run: () => {
+        const detectorOriginal = ns.Detector;
+        ns.Detector = null;
+        try {
+          const issues = OutputValidator.runIndependentChecks("52998224725 11222333000181 4532015112830366");
+          const codigos = issues.map(i => i.code);
+          assert(codigos.includes("LEAK_RAW_CPF"), "CPF válido não sinalizado sem Detector");
+          assert(codigos.includes("LEAK_RAW_CNPJ"), "CNPJ válido não sinalizado sem Detector");
+          assert(codigos.includes("LEAK_CARD"), "Cartão Luhn válido não sinalizado sem Detector");
+        } finally {
+          ns.Detector = detectorOriginal;
+        }
+      }
+    },
+    {
+      name: "Checksums independentes não geram falso positivo para documentos inválidos",
+      run: () => {
+        const issues = OutputValidator.runIndependentChecks("12345678900 11222333000199 4532015112830367");
+        const codigos = issues.map(i => i.code);
+        assert(!codigos.includes("LEAK_RAW_CPF"), "CPF inválido foi sinalizado como válido");
+        assert(!codigos.includes("LEAK_RAW_CNPJ"), "CNPJ inválido foi sinalizado como válido");
+        assert(!codigos.includes("LEAK_CARD"), "Cartão com Luhn inválido foi sinalizado como válido");
+      }
+    },
+    {
+      name: "Validador bloqueia número de processo CNJ remanescente (LEAK_PROCESSO)",
+      run: () => {
+        const txt = "Processo 0001234-56.2024.8.26.0100 em andamento";
+        const val = OutputValidator.validateOutput({ originalText: txt, outputText: txt, findings: [], mode: "tag" });
+        assert(val.approved === false, "Processo CNJ remanescente não bloqueou a saída");
+        assert(val.reasons.some(r => r.code === "LEAK_PROCESSO"), "Motivo LEAK_PROCESSO ausente");
       }
     }
   ];

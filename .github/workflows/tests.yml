@@ -23,6 +23,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verificar sincronização do núcleo vendorizado
+        run: python tools/sync_extension_core.py --check
+
       - name: Python 3.12
         uses: actions/setup-python@v5
         with:

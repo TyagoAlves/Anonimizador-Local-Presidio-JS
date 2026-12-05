@@ -40,9 +40,68 @@
     return re.test(source);
   }
 
+  // ==================== VERIFICAÇÕES INDEPENDENTES ====================
+  // Os validadores abaixo são implementações próprias, deliberadamente separadas
+  // das do Detector. Assim, um erro de regex/regra no Detector não se reproduz
+  // automaticamente na validação da saída.
+  function somenteDigitos(valor) {
+    return String(valor == null ? "" : valor).replace(/\D/g, "");
+  }
+
+  function todosDigitosIguais(digitos) {
+    return /^(\d)\1+$/.test(digitos);
+  }
+
+  function cpfValidoIndependente(valor) {
+    const d = somenteDigitos(valor);
+    if (d.length !== 11 || todosDigitosIguais(d)) return false;
+    let soma = 0;
+    for (let i = 0; i < 9; i++) soma += parseInt(d[i], 10) * (10 - i);
+    let resto = (soma * 10) % 11;
+    if (resto === 10) resto = 0;
+    if (resto !== parseInt(d[9], 10)) return false;
+    soma = 0;
+    for (let i = 0; i < 10; i++) soma += parseInt(d[i], 10) * (11 - i);
+    resto = (soma * 10) % 11;
+    if (resto === 10) resto = 0;
+    return resto === parseInt(d[10], 10);
+  }
+
+  function cnpjValidoIndependente(valor) {
+    const d = somenteDigitos(valor);
+    if (d.length !== 14 || todosDigitosIguais(d)) return false;
+    const digitoVerificador = (base) => {
+      const pesos = base.length === 12
+        ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+        : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+      let soma = 0;
+      for (let i = 0; i < base.length; i++) soma += parseInt(base[i], 10) * pesos[i];
+      const resto = soma % 11;
+      return resto < 2 ? 0 : 11 - resto;
+    };
+    return digitoVerificador(d.slice(0, 12)) === parseInt(d[12], 10) &&
+      digitoVerificador(d.slice(0, 13)) === parseInt(d[13], 10);
+  }
+
+  function luhnValidoIndependente(valor) {
+    const d = somenteDigitos(valor);
+    if (d.length < 13 || d.length > 19) return false;
+    let soma = 0;
+    let dobrar = false;
+    for (let i = d.length - 1; i >= 0; i--) {
+      let n = parseInt(d[i], 10);
+      if (dobrar) {
+        n *= 2;
+        if (n > 9) n -= 9;
+      }
+      soma += n;
+      dobrar = !dobrar;
+    }
+    return soma % 10 === 0;
+  }
+
   function runIndependentChecks(scrubbedText) {
     const issues = [];
-    const det = ns.Detector;
 
     // 1. Blocos de chave privada
     if (/-----BEGIN\s+[A-Z ]+PRIVATE KEY-----/i.test(scrubbedText)) {
@@ -79,20 +138,23 @@
       issues.push({ code: "LEAK_FORMATTED_DOC", message: "Sequência com formato de CPF/CNPJ ainda presente na saída." });
     }
 
-    // 4. CPF/CNPJ numérico válido sem formatação remanescente
-    if (det) {
-      const nums11 = scrubbedText.match(/\b\d{11}\b/g) || [];
-      if (nums11.some(n => det.validarCPF(n))) {
-        issues.push({ code: "LEAK_RAW_CPF", message: "CPF numérico válido remanescente na saída." });
-      }
-      const nums14 = scrubbedText.match(/\b\d{14}\b/g) || [];
-      if (nums14.some(n => det.validarCNPJ(n))) {
-        issues.push({ code: "LEAK_RAW_CNPJ", message: "CNPJ numérico válido remanescente na saída." });
-      }
-      const cardCandidates = scrubbedText.match(/\b(?:\d[ -]*?){13,19}\b/g) || [];
-      if (cardCandidates.some(c => det.validarLuhn(c))) {
-        issues.push({ code: "LEAK_CARD", message: "Possível número de cartão (Luhn válido) remanescente na saída." });
-      }
+    // 3b. Número de processo judicial (padrão CNJ) remanescente
+    if (/\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/.test(scrubbedText)) {
+      issues.push({ code: "LEAK_PROCESSO", message: "Número de processo judicial (CNJ) remanescente na saída." });
+    }
+
+    // 4. CPF/CNPJ/cartão numéricos válidos remanescentes (checksum independente)
+    const nums11 = scrubbedText.match(/\b\d{11}\b/g) || [];
+    if (nums11.some(cpfValidoIndependente)) {
+      issues.push({ code: "LEAK_RAW_CPF", message: "CPF numérico válido remanescente na saída." });
+    }
+    const nums14 = scrubbedText.match(/\b\d{14}\b/g) || [];
+    if (nums14.some(cnpjValidoIndependente)) {
+      issues.push({ code: "LEAK_RAW_CNPJ", message: "CNPJ numérico válido remanescente na saída." });
+    }
+    const cardCandidates = scrubbedText.match(/\b(?:\d[ -]*?){13,19}\b/g) || [];
+    if (cardCandidates.some(luhnValidoIndependente)) {
+      issues.push({ code: "LEAK_CARD", message: "Possível número de cartão (Luhn válido) remanescente na saída." });
     }
 
     return issues;
