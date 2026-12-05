@@ -105,6 +105,13 @@
     background: var(--input-bg);
   }
 
+  .usage {
+    font-size: .78rem;
+    color: var(--muted);
+    line-height: 1.55;
+  }
+  .usage strong { color: var(--text); }
+
   .controls-bar {
     display: flex;
     flex-wrap: wrap;
@@ -208,6 +215,9 @@
   .pane { display: flex; flex-direction: column; gap: 8px; }
   .pane-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .pane-title { font-size: .76rem; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+  .pane-output { border-left: 3px solid rgba(110, 186, 147, 0.45); }
+  body[data-theme="light"] .pane-output { border-left-color: rgba(63, 134, 98, 0.5); }
+  .pane-note { font-size: .72rem; color: var(--muted); line-height: 1.45; margin: 6px 0 8px; }
   .pane-actions { display: flex; gap: 6px; flex-wrap: wrap; }
   .pane-actions button { padding: 4px 9px; font-size: .74rem; }
 
@@ -324,6 +334,11 @@
   body[data-theme="light"] .risk-item-suspect { color: #92400e; }
   .risk-empty { font-size: .77rem; color: var(--muted); }
 
+  .legend { font-size: .73rem; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+  .legend strong { color: var(--text); }
+  .session-note { font-size: .73rem; color: var(--muted); line-height: 1.5; margin-top: 10px; }
+  .session-note strong { color: var(--text); }
+
   .sample-select { max-width: 250px; }
 
   .stats-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
@@ -362,6 +377,11 @@
       <strong>Aviso de limitação:</strong> esta versão usa regras, validadores matemáticos e léxico/heurísticas em português brasileiro (sem modelo NER de IA).
       Ela <strong>não garante</strong> detecção de 100% dos dados pessoais em texto livre. Revise sempre o resultado antes de enviar para modelos externos de IA.
     </div>
+
+    <p class="usage">
+      <strong>Como usar:</strong> cole o texto ou escolha um exemplo, selecione o modo e clique em <strong>Processar</strong>.
+      Revise a saída validada e só então copie para a ferramenta de IA.
+    </p>
 
     <section class="card">
       <div class="controls-bar">
@@ -426,7 +446,7 @@
         <div id="highlightView" class="highlight-box hidden"></div>
       </div>
 
-      <div class="card pane">
+      <div class="card pane pane-output">
         <div class="pane-header">
           <span class="pane-title">Saída validada</span>
           <div class="pane-actions">
@@ -435,6 +455,7 @@
             <button id="btnRevert" disabled title="Requer autorização explícita no modo Tags numeradas">Reverter</button>
           </div>
         </div>
+        <p class="pane-note">Aprovada pelas regras implementadas — não garante ausência total de dados pessoais. Revise antes de enviar para a IA.</p>
         <textarea id="outputText" readonly placeholder="A saída só é liberada após passar pelo Validador de Saída..."></textarea>
       </div>
     </section>
@@ -445,6 +466,10 @@
         <span class="status-msg" id="statusMsg" role="status" aria-live="polite">Aguardando texto...</span>
       </div>
       <div id="riskPanel" class="risk-box"></div>
+      <p class="legend">
+        <strong>Risco</strong> combina a confiança das regras e suspeitas não resolvidas (BAIXO / MEDIO / ALTO).
+        <strong>Confiança</strong> na tabela é o score da regra heurística, não uma probabilidade estatística.
+      </p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -462,6 +487,11 @@
         </table>
       </div>
     </section>
+
+    <p class="session-note">
+      <strong>Limpar sessão</strong> apaga a chave HMAC e o mapa de reversão da memória e limpa a saída; o texto de entrada permanece no campo.
+      Ao fechar ou recarregar a página, todo o estado volátil é descartado.
+    </p>
   </div>
 
 <script src="js/crypto.js"></script>
