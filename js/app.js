@@ -271,8 +271,10 @@ Cliente: Maria Clara Souza | CPF: 529.982.247-25 | RG: 12.345.678-9
 Data de nascimento: 14/05/1991
 E-mail: maria.souza@empresa.com.br
 Telefone BR: (11) 98765-4321 | Intl: +1 415-555-2671
+Endereço: Rua das Flores, 123 - Centro, São Paulo - SP
 CEP: 01310-100 | Placa: ABC1D23
 Empresa (CNPJ): 11.222.333/0001-81
+Processo: 0001234-56.2024.8.26.0100
 IP de origem: 192.168.15.42
 Token informado: sk-live1234567890abcdef`;
     executar();

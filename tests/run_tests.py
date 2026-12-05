@@ -170,18 +170,23 @@ def main():
     cdp_port = porta_livre()
     url = f"http://127.0.0.1:{http_port}/tests/tests.html"
 
+    flags = [
+        browser,
+        f"--user-data-dir={tmp_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--headless=new",
+        f"--remote-debugging-port={cdp_port}",
+        "--remote-allow-origins=*",
+        "--disable-gpu",
+    ]
+    # Ambientes de CI/contêiner (execução como root) exigem desativar o sandbox.
+    if os.environ.get("ANON_NO_SANDBOX") == "1":
+        flags += ["--no-sandbox", "--disable-dev-shm-usage"]
+    flags.append(url)
+
     proc = subprocess.Popen(
-        [
-            browser,
-            f"--user-data-dir={tmp_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--headless=new",
-            f"--remote-debugging-port={cdp_port}",
-            "--remote-allow-origins=*",
-            "--disable-gpu",
-            url,
-        ],
+        flags,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

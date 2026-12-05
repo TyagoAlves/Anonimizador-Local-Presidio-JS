@@ -6,7 +6,7 @@ Uma ferramenta independente, desenvolvida em JavaScript puro, para identificar e
 
 [![JavaScript](https://img.shields.io/badge/JavaScript-Vanilla-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
 [![Privacy](https://img.shields.io/badge/Privacy-Offline-2ea44f)](#segurança-e-privacidade)
-[![Tests](https://img.shields.io/badge/Tests-54%20scenarios-blue)](#testes)
+[![Testes](https://github.com/TyagoAlves/Anonimizador-Local-Presidio-JS/actions/workflows/tests.yml/badge.svg)](https://github.com/TyagoAlves/Anonimizador-Local-Presidio-JS/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 > **Independência:** projeto independente, com implementação própria em JavaScript, inspirado conceitualmente na arquitetura Analyzer + Anonymizer do [Microsoft Presidio](https://presidio.dataprivacystack.org/). Não é uma versão oficial nem possui vínculo com a Microsoft ou com a Data Privacy Stack.
@@ -34,13 +34,21 @@ O processamento acontece localmente no navegador. A aplicação não depende de 
 
 ## Demonstração
 
-> Adicione aqui capturas reais da interface, preferencialmente mostrando a entrada de texto, a análise de risco e a saída validada.
+**Aplicação ao vivo:** [tyagoalves.github.io/Anonimizador-Local-Presidio-JS](https://tyagoalves.github.io/Anonimizador-Local-Presidio-JS/)
 
-<!-- Sugestão:
-![Interface principal](docs/images/interface-principal.png)
-![Análise de risco](docs/images/analise-de-risco.png)
-![Resultado da anonimização](docs/images/resultado-anonimizacao.png)
--->
+Interface principal, com texto de exemplo processado:
+
+![Interface principal do Anonimizador Local, tema escuro](docs/images/interface-principal.png)
+
+Análise de risco, validação da saída e tabela de detecções:
+
+![Análise de risco e detecções](docs/images/analise-de-risco.png)
+
+Tema claro:
+
+![Interface no tema claro](docs/images/tema-claro.png)
+
+> As capturas usam apenas dados fictícios e foram geradas da aplicação real.
 
 ## Exemplo de funcionamento
 
@@ -247,6 +255,10 @@ O runner:
 
 **Importante:** uma aprovação de 54/54 testes valida somente os cenários cobertos pela suíte. Não comprova detecção universal de dados pessoais nem segurança absoluta.
 
+### Integração contínua
+
+O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa a suíte a cada push em `main` e em pull requests, usando Chrome headless em Ubuntu. O processo é o mesmo do comando local, sem serviços externos além da instalação do navegador.
+
 ## Estrutura do projeto
 
 ```text
@@ -265,7 +277,11 @@ O runner:
 │   └── run_tests.py
 ├── docs/
 │   ├── SEGURANCA-E-LIMITACOES.md
-│   └── REVISAO-TECNICA.md
+│   ├── REVISAO-TECNICA.md
+│   └── images/
+├── .github/
+│   └── workflows/
+│       └── tests.yml
 ├── .gitignore
 └── LICENSE
 ```
