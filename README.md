@@ -1,104 +1,298 @@
-# Anonimizador Local (Presidio-JS)
+# Anonimizador Local — Presidio-JS
 
-Mecanismo web **100% JavaScript puro e offline** de detecção, transformação e validação de dados sensíveis (PII e credenciais) diretamente no navegador — sem instalação, sem backend e sem transmissão externa de dados.
+**Detecção, análise de risco e anonimização de dados sensíveis diretamente no navegador.**
 
-> **Aviso de independência:** este é um **projeto independente com implementação própria em JavaScript**, inspirado conceitualmente na arquitetura (`Analyzer` + `Anonymizer`) do [Presidio](https://presidio.dataprivacystack.org/). **Não é uma versão oficial** nem possui vínculo com a Microsoft ou com a Data Privacy Stack.
+Uma ferramenta independente, desenvolvida em JavaScript puro, para identificar e transformar informações pessoais (PII) e credenciais localmente, sem backend, dependências externas ou transmissão de dados para servidores.
 
-> **Aviso de limitações:** esta ferramenta **não garante anonimização total** nem 100% de detecção de informações pessoais em texto livre. Ela atua como uma **camada auxiliar de redução de risco** baseada em validadores matemáticos, regras e léxico/heurísticas em português brasileiro (sem modelo NER neural). **Revise sempre o conteúdo antes de enviar para modelos externos de IA.** Leia [docs/SEGURANCA-E-LIMITACOES.md](docs/SEGURANCA-E-LIMITACOES.md) antes de usar.
+[![JavaScript](https://img.shields.io/badge/JavaScript-Vanilla-F7DF1E?logo=javascript&logoColor=black)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
+[![Privacy](https://img.shields.io/badge/Privacy-Offline-2ea44f)](#segurança-e-privacidade)
+[![Tests](https://img.shields.io/badge/Tests-54%20scenarios-blue)](#testes)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## Arquitetura em 4 componentes independentes
+> **Independência:** projeto independente, com implementação própria em JavaScript, inspirado conceitualmente na arquitetura Analyzer + Anonymizer do [Microsoft Presidio](https://presidio.dataprivacystack.org/). Não é uma versão oficial nem possui vínculo com a Microsoft ou com a Data Privacy Stack.
+
+> **Limitações:** a ferramenta não garante anonimização total nem detecção universal de informações pessoais em texto livre. Sua implementação utiliza validadores matemáticos, regras, léxico e heurísticas em português brasileiro, sem modelo NER neural. É uma camada auxiliar de redução de risco. Revise sempre o resultado antes de compartilhar conteúdo com serviços externos de IA. Consulte [Segurança e Limitações](docs/SEGURANCA-E-LIMITACOES.md).
+
+---
+
+## Visão geral
+
+O Anonimizador Local foi desenvolvido para reduzir a exposição de informações sensíveis antes do compartilhamento de textos com ferramentas externas, especialmente modelos de inteligência artificial.
+
+O processamento acontece localmente no navegador. A aplicação não depende de backend e não utiliza serviços externos para analisar o conteúdo.
+
+### Principais recursos
+
+- **Processamento offline:** execução local, sem transmissão externa de dados.
+- **Detecção de PII:** identificação de documentos, contatos, endereços, dados pessoais e credenciais.
+- **Validação matemática:** verificações por checksum para CPF, CNPJ e cartões.
+- **Normalização defensiva:** tratamento de caracteres invisíveis, homóglifos numéricos e Unicode NFKC.
+- **Análise de risco:** avaliação de confiança e identificação de possíveis informações não classificadas.
+- **Múltiplas estratégias:** anonimização, mascaramento e pseudonimização.
+- **Validação independente:** revarredura da saída antes de disponibilizá-la.
+- **Falha segura:** operações críticas são bloqueadas quando os mecanismos necessários não estão disponíveis.
+
+## Demonstração
+
+> Adicione aqui capturas reais da interface, preferencialmente mostrando a entrada de texto, a análise de risco e a saída validada.
+
+<!-- Sugestão:
+![Interface principal](docs/images/interface-principal.png)
+![Análise de risco](docs/images/analise-de-risco.png)
+![Resultado da anonimização](docs/images/resultado-anonimizacao.png)
+-->
+
+## Exemplo de funcionamento
+
+**Texto original:**
 
 ```text
-.
-├── index.html                      # Interface web (Modo Claro/Escuro e bloqueio fail-closed)
-├── js/
-│   ├── crypto.js                   # HMAC-SHA-256 completo (Web Crypto API, chave volátil por sessão, fail-closed)
-│   ├── detector.js                 # Componente 1: Detector (CPF, CNPJ, Luhn, PT-BR, endereço, processo, credenciais, gancho NER)
-│   ├── risk-analyzer.js            # Componente 2: Analisador de Risco (confiança e suspeitas não classificadas)
-│   ├── anonymizer.js               # Componente 3: Anonimizador (Anonimização, Mascaramento e Pseudonimização)
-│   ├── output-validator.js         # Componente 4: Validador de Saída (revarredura independente e fail-closed)
-│   └── app.js                      # Controlador de interface
-├── tests/
-│   ├── suite.js                    # Suíte com 54 testes (positivos, negativos, adversariais e fail-closed)
-│   ├── tests.html                  # Runner visual direto no navegador
-│   └── run_tests.py                # Runner CLI (Edge/Chrome/Chromium headless + servidor local)
-├── docs/
-│   ├── SEGURANCA-E-LIMITACOES.md   # Limitações conhecidas, riscos da reversão e riscos residuais
-│   └── REVISAO-TECNICA.md          # Revisão técnica: achados, correções aplicadas e riscos residuais
-├── .gitignore
-└── LICENSE                         # Licença MIT
+Olá, meu nome é Maria Silva.
+Meu CPF é 123.456.789-09.
+Meu e-mail é maria@example.com.
 ```
 
-## Entidades detectadas
+**Saída ilustrativa:**
 
-| Entidade | Exemplos / validação |
-| :--- | :--- |
-| `CPF` | Formato com máscara, com espaços, numérico, largura total e com caracteres invisíveis. **Checksum obrigatório.** |
-| `CNPJ` | Formatado, com espaços e numérico. **Checksum obrigatório.** |
-| `CARTAO` | 13–19 dígitos com separadores opcionais. **Luhn obrigatório.** |
-| `DOCUMENTO` | RG, CNH, PIS/PASEP/NIT, passaporte, **matrícula**, registro, inscrição, OAB, CRM, CREA (exige rótulo de contexto). |
-| `PROCESSO` | Número único CNJ (`NNNNNNN-DD.AAAA.J.TR.OOOO`) com ano, segmento e tribunal validados. |
-| `ENDERECO` | Logradouro + restante da linha contendo número; consome a frase até o ponto final. |
-| `CEP` | `NNNNN-NNN`. |
-| `EMAIL` | Formato padrão e forma ofuscada (`maria [arroba] empresa.com`). |
-| `TELEFONE` | BR com máscara, com `+55`, celular sem máscara (DDD válido + nono dígito `9`) e internacional. |
-| `PESSOA` | Léxico curado PT-BR + gatilhos contextuais; nomes em caixa baixa apenas após gatilho forte e com confiança menor. |
-| `IP` | IPv4 e IPv6 válidos. |
-| `PLACA` | Mercosul (`ABC1D23`) e antiga (`XYZ-9876`). |
-| `CREDENCIAL` | Tokens (`sk-`, `ghp_`, AWS, Google, JWT), Bearer, senha/API key inline e **chave privada PEM**. |
-| `DATA_NASC` | Data válida apenas com contexto de nascimento. |
-| `CUSTOM` | Termos definidos pelo usuário (tratados como texto literal). |
+```text
+Olá, meu nome é <PESSOA>.
+Meu CPF é <CPF>.
+Meu e-mail é <EMAIL>.
+```
+
+O resultado efetivo depende das entidades detectadas, das regras aplicadas e do modo de transformação selecionado.
+
+## Arquitetura
+
+A aplicação utiliza quatro componentes independentes, organizados em um fluxo de processamento:
+
+```mermaid
+flowchart TD
+    A["Texto de entrada"] --> B["Detector"]
+    B --> C["Analisador de Risco"]
+    C --> D["Anonimizador"]
+    D --> E["Validador de Saída"]
+    E --> F["Saída validada"]
+    E -->|Falha na validação| G["Bloqueio fail-closed"]
+```
+
+### Componentes
+
+| Componente | Arquivo | Responsabilidade |
+|---|---|---|
+| Detector | `js/detector.js` | Identificação de entidades sensíveis e normalização defensiva. |
+| Analisador de Risco | `js/risk-analyzer.js` | Avaliação de confiança e suspeitas não classificadas. |
+| Anonimizador | `js/anonymizer.js` | Aplicação das estratégias de transformação. |
+| Validador de Saída | `js/output-validator.js` | Revarredura independente e bloqueio de saídas inseguras. |
+
+Componentes auxiliares:
+
+- `js/crypto.js`: implementação de HMAC-SHA-256 usando Web Crypto API.
+- `js/app.js`: controle da interface e integração dos componentes.
+- `index.html`: interface web, incluindo modos claro e escuro.
 
 ### Normalização defensiva
 
-Antes da detecção, o texto passa por uma visão normalizada que remove caracteres invisíveis (zero-width, soft hyphen, BOM), converte homóglifos numéricos (largura total e arábico-índico) e aplica NFKC — **preservando o mapeamento para os índices do texto original**. Assim, tentativas simples de evasão continuam sendo detectadas e a substituição ocorre nas posições corretas.
+Antes da detecção, o texto passa por uma representação normalizada que:
 
-## Modos suportados
+- Remove caracteres invisíveis, como zero-width, soft hyphen e BOM.
+- Converte homóglifos numéricos, incluindo caracteres de largura total e arábico-índicos.
+- Aplica normalização Unicode NFKC.
+- Preserva o mapeamento para os índices do texto original.
 
-| Categoria | Modo | Comportamento | Observação |
-| :--- | :--- | :--- | :--- |
-| **Anonimização irreversível** *(padrão)* | `tag` / `redact` | Substitui por `<CPF>`, `<EMAIL>`, `<PESSOA>` ou `[REMOVIDO]`. | Sem mapa de reversão. |
-| **Mascaramento parcial** | `mask` | Preserva parte dos caracteres (`***.***.***-25`, `m***@empresa.com.br`). | Não é anonimização completa. |
-| **Pseudonimização determinística** | `hmac` | **HMAC-SHA-256 completo** (64 hex) via Web Crypto API com chave gerada em memória (`extractable: false`) por sessão. | Sem fallback fraco (fail-closed). Chave por sessão não preserva consistência entre sessões. |
-| **Pseudonimização numerada** | `tag_num` | Substitui por `<CPF_1>`, `<PESSOA_1>`. | Reversão **desabilitada por padrão**; exige autorização explícita na sessão e limpa o mapa ao sair/limpar. |
+Essa abordagem ajuda a identificar tentativas simples de evasão sem perder a correspondência entre os trechos detectados e suas posições originais.
 
-## Instalação e uso
+## Entidades detectadas
 
-1. Clone ou baixe este repositório:
-   ```bash
-   git clone https://github.com/TyagoAlves/Anonimizador-Local-Presidio-JS.git
-   ```
-2. Abra [`index.html`](index.html) diretamente no navegador (Edge ou Chrome) — funciona offline, sem dependências externas.
-   - *Nota sobre Web Crypto:* o modo `HMAC-SHA-256` requer `window.crypto.subtle`, que em alguns navegadores exige contexto seguro (`https://` ou `http://localhost`). Caso indisponível, a operação falha de forma segura (**fail-closed**).
-3. Cole o texto ou carregue um arquivo (`.txt`, `.csv`, `.json`, `.log`, `.md`) de até **5 MB**.
-4. Revise a **Análise de Risco** e a **Saída validada** antes de copiar ou baixar.
+| Entidade | Cobertura e validação |
+|---|---|
+| `CPF` | Formatos variados, caracteres invisíveis e checksum obrigatório. |
+| `CNPJ` | Formatos variados e checksum obrigatório. |
+| `CARTAO` | 13–19 dígitos, com validação Luhn obrigatória. |
+| `DOCUMENTO` | RG, CNH, PIS/PASEP/NIT, passaporte, matrícula, OAB, CRM, CREA e outros, mediante contexto. |
+| `PROCESSO` | Número único CNJ, com validação de ano, segmento e tribunal. |
+| `ENDERECO` | Logradouro e restante da linha contendo número. |
+| `CEP` | Formato `NNNNN-NNN`. |
+| `EMAIL` | Formato convencional e formas ofuscadas, como `[arroba]`. |
+| `TELEFONE` | Formatos brasileiros e internacionais. |
+| `PESSOA` | Léxico curado PT-BR e gatilhos contextuais. |
+| `IP` | Endereços IPv4 e IPv6 válidos. |
+| `PLACA` | Padrões Mercosul e antigo. |
+| `CREDENCIAL` | Tokens, Bearer, senhas, API keys e chaves privadas PEM. |
+| `DATA_NASC` | Datas válidas associadas a contexto de nascimento. |
+| `CUSTOM` | Termos definidos pelo usuário, tratados como texto literal. |
 
-## Segurança do navegador
+A detecção de pessoas utiliza léxico e heurísticas contextuais. Não equivale a reconhecimento universal de nomes próprios e não substitui um modelo NER.
 
-- A página declara uma **Content Security Policy** restritiva via `<meta>`: `default-src 'none'`, apenas scripts/estilos locais, `connect-src 'none'` (nenhuma requisição de rede), `object-src 'none'` e `form-action 'none'`.
-- `referrer` é fixado em `no-referrer`.
-- Nenhuma dependência externa (CDN, fonte, analytics) é carregada; a aplicação funciona por `file://` ou servidor local.
-- O campo de arquivo é limitado a 5 MB e erros de leitura são tratados sem processar conteúdo parcial.
+## Modos de transformação
 
-## Testes automatizados
+| Modo | Estratégia | Comportamento |
+|---|---|---|
+| `tag` / `redact` | Anonimização | Substitui entidades por marcadores ou `[REMOVIDO]`. |
+| `mask` | Mascaramento | Preserva parte dos caracteres, como `***.***.***-25`. |
+| `hmac` | Pseudonimização | Gera identificadores HMAC-SHA-256 de 64 caracteres hexadecimais. |
+| `tag_num` | Pseudonimização numerada | Produz marcadores como `<CPF_1>` e `<PESSOA_1>`. |
 
-- **No navegador:** abra [`tests/tests.html`](tests/tests.html).
-- **Via terminal (Windows, Linux ou macOS):**
-  ```bash
-  python tests/run_tests.py
-  ```
-  O runner localiza automaticamente Edge, Chrome ou Chromium (use `ANON_BROWSER` para indicar um executável específico), sobe um servidor HTTP local e escolhe uma porta CDP livre.
-- **Nota:** aprovação de 100% dos testes (`54/54`) valida apenas os cenários cobertos pela suíte (incluindo casos adversariais de evasão) e **não prova** detecção universal de todos os dados pessoais em texto livre.
+### Considerações importantes
+
+- **Anonimização:** substitui os dados identificados sem manter um mapa de reversão.
+- **Mascaramento:** oculta parte da informação, mas ainda pode permitir identificação.
+- **HMAC:** utiliza chave gerada em memória, não exportável (`extractable: false`), por sessão. A consistência não é preservada entre sessões.
+- **Pseudonimização numerada:** a reversão é desabilitada por padrão e depende de autorização explícita na sessão. O mapa é limpo ao sair ou limpar os dados.
+
+O modo HMAC não utiliza fallback criptográfico mais fraco. Se a Web Crypto API estiver indisponível, a operação falha de forma segura.
+
+## Segurança e privacidade
+
+A aplicação foi projetada para processar conteúdo localmente e reduzir a exposição de informações sensíveis.
+
+### Medidas implementadas
+
+- Content Security Policy restritiva declarada via `<meta>`.
+- `connect-src 'none'`, bloqueando conexões de rede iniciadas pelo conteúdo da página conforme a política aplicada.
+- `object-src 'none'` e `form-action 'none'`.
+- Política `no-referrer`.
+- Scripts e estilos locais.
+- Ausência de dependências externas, CDNs, fontes remotas e analytics.
+- Limite de 5 MB para arquivos de entrada.
+- Tratamento de erros de leitura sem processar conteúdo parcial.
+- Validação independente da saída.
+- Bloqueio de operações críticas em caso de falha.
+
+### O que a ferramenta não garante
+
+- Detecção de todas as informações pessoais em qualquer contexto.
+- Identificação universal de nomes próprios.
+- Anonimização irreversível de todo conteúdo.
+- Proteção contra comprometimento do navegador ou do dispositivo.
+- Ausência de todos os riscos de reidentificação.
+
+A segurança depende também do ambiente de execução, da revisão humana e do contexto em que os dados serão utilizados.
+
+Leia a documentação completa: [`docs/SEGURANCA-E-LIMITACOES.md`](docs/SEGURANCA-E-LIMITACOES.md).
+
+## Instalação e utilização
+
+### Requisitos
+
+- Navegador moderno, como Microsoft Edge ou Google Chrome.
+- Nenhuma instalação de dependências JavaScript.
+- Python 3 apenas para utilizar o runner automatizado de testes.
+
+### Executar localmente
+
+Clone o repositório:
+
+```bash
+git clone https://github.com/TyagoAlves/Anonimizador-Local-Presidio-JS.git
+
+cd Anonimizador-Local-Presidio-JS
+```
+
+Abra `index.html` diretamente no navegador ou utilize um servidor HTTP local:
+
+```bash
+python -m http.server 8000
+```
+
+Acesse:
+
+```text
+http://localhost:8000
+```
+
+### Processar um arquivo
+
+A interface permite carregar arquivos de até 5 MB nos formatos:
+
+- `.txt`
+- `.csv`
+- `.json`
+- `.log`
+- `.md`
+
+Após o processamento, revise a análise de risco e a saída validada antes de copiar ou baixar o resultado.
+
+### Observação sobre Web Crypto API
+
+O modo HMAC-SHA-256 depende de `window.crypto.subtle`. Alguns navegadores exigem contexto seguro, como HTTPS ou localhost. Quando o recurso não estiver disponível, a operação é bloqueada por meio do mecanismo fail-closed.
+
+## Testes
+
+O projeto possui uma suíte declarada de **54 testes**, incluindo cenários positivos, negativos, adversariais e de falha segura.
+
+### Executar no navegador
+
+Abra:
+
+```text
+tests/tests.html
+```
+
+### Executar pelo terminal
+
+```bash
+python tests/run_tests.py
+```
+
+O runner:
+
+- Localiza automaticamente Edge, Chrome ou Chromium.
+- Permite indicar um navegador específico por meio de `ANON_BROWSER`.
+- Inicializa um servidor HTTP local.
+- Seleciona uma porta CDP disponível.
+- Executa os testes automatizados.
+
+**Importante:** uma aprovação de 54/54 testes valida somente os cenários cobertos pela suíte. Não comprova detecção universal de dados pessoais nem segurança absoluta.
+
+## Estrutura do projeto
+
+```text
+.
+├── index.html
+├── js/
+│   ├── crypto.js
+│   ├── detector.js
+│   ├── risk-analyzer.js
+│   ├── anonymizer.js
+│   ├── output-validator.js
+│   └── app.js
+├── tests/
+│   ├── suite.js
+│   ├── tests.html
+│   └── run_tests.py
+├── docs/
+│   ├── SEGURANCA-E-LIMITACOES.md
+│   └── REVISAO-TECNICA.md
+├── .gitignore
+└── LICENSE
+```
 
 ## Contribuição
 
-Contribuições são bem-vindas (especialmente novos casos de teste de falsos positivos/negativos em português brasileiro, melhorias de validação e integração futura com provedores NER locais via `PresidioLocal.Detector.registerNerProvider`).
+Contribuições são bem-vindas, especialmente em:
 
-1. Faça um fork e crie uma branch para sua alteração.
-2. Adicione testes em `tests/suite.js` cobrindo casos positivos e negativos.
-3. Execute `tests/tests.html` ou `python tests/run_tests.py` e garanta `0 FAIL`.
-4. Abra um Pull Request descrevendo o cenário e eventuais riscos residuais.
+- Novos casos de teste para falsos positivos e falsos negativos.
+- Melhorias nos validadores e regras para português brasileiro.
+- Cobertura de caracteres Unicode e tentativas de evasão.
+- Melhorias na análise de risco.
+- Integração futura com provedores NER locais.
+
+O projeto também disponibiliza o ponto de extensão:
+
+```javascript
+PresidioLocal.Detector.registerNerProvider
+```
+
+### Como contribuir
+
+1. Faça um fork do repositório.
+2. Crie uma branch para sua alteração.
+3. Adicione testes positivos e negativos em `tests/suite.js`.
+4. Execute a suíte no navegador ou pelo terminal.
+5. Garanta que não existam falhas nos testes.
+6. Abra um Pull Request descrevendo a alteração e seus riscos residuais.
 
 ## Licença
 
-Distribuído sob a licença **MIT**. Veja [LICENSE](LICENSE) para mais detalhes.
+Distribuído sob a licença MIT. Consulte o arquivo [`LICENSE`](LICENSE) para mais detalhes.
