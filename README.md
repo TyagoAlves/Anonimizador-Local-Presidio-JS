@@ -68,12 +68,14 @@ A aplicação utiliza quatro componentes independentes, organizados em um fluxo 
 
 ```mermaid
 flowchart TD
-    A["Texto de entrada"] --> B["Detector"]
-    B --> C["Analisador de Risco"]
-    C --> D["Anonimizador"]
-    D --> E["Validador de Saída"]
-    E --> F["Saída validada"]
-    E -->|Falha na validação| G["Bloqueio fail-closed"]
+    A["Texto de entrada"] --> B["detector.js"]
+    B --> C["risk-analyzer.js"]
+    C --> D["anonymizer.js"]
+    D --> E["crypto.js"]
+    E --> F["output-validator.js"]
+    F --> G{"Saída aprovada?"}
+    G -->|Sim| H["Resultado anonimizado"]
+    G -->|Não| I["Bloqueio fail-closed"]
 ```
 
 ### Componentes
