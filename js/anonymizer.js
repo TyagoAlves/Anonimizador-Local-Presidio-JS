@@ -22,17 +22,37 @@
     tag_num: { id: "tag_num", category: "PSEUDONIMIZACAO", label: "Pseudonimização — Tags numeradas (<CPF_1>)", reversible: true }
   };
 
+  // Mantém visíveis apenas os últimos N dígitos, preservando pontuação/estrutura.
+  function mascararDigitos(val, visiveis) {
+    const chars = Array.from(val);
+    let contados = 0;
+    for (let i = chars.length - 1; i >= 0; i--) {
+      if (/[0-9]/.test(chars[i])) {
+        contados++;
+        if (contados > visiveis) chars[i] = "*";
+      }
+    }
+    return chars.join("");
+  }
+
   function maskValue(entity, val) {
     if (entity === "EMAIL") {
-      const parts = val.split("@");
-      const user = parts[0] || "";
-      const dom = parts[1] || "";
-      return (user[0] || "*") + "***@" + dom;
+      const at = val.lastIndexOf("@");
+      if (at > 0 && at < val.length - 1) {
+        const user = val.slice(0, at);
+        const dom = val.slice(at + 1);
+        return (user[0] || "*") + "***@" + dom;
+      }
+      // E-mail ofuscado ("maria [arroba] empresa.com"): preserva apenas o domínio
+      const dom = /([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)$/.exec(val);
+      if (dom) return "***@" + dom[1];
+      return (val[0] || "*") + "***";
     }
-    if (entity === "CPF" || entity === "CNPJ" || entity === "TELEFONE" || entity === "CARTAO") {
-      if (val.length <= 4) return "*".repeat(val.length);
-      const visible = val.slice(-4);
-      return val.slice(0, -4).replace(/[0-9A-Za-z]/g, "*") + visible;
+    if (entity === "CPF" || entity === "CNPJ") {
+      return mascararDigitos(val, 2);
+    }
+    if (entity === "TELEFONE" || entity === "CARTAO") {
+      return mascararDigitos(val, 4);
     }
     if (val.length <= 4) return "*".repeat(val.length);
     return val[0] + "*".repeat(Math.min(val.length - 2, 10)) + val.slice(-1);
@@ -44,13 +64,34 @@
     }
   }
 
+  // Defesa em profundidade: findings externos podem chegar desordenados ou sobrepostos.
+  // Ordena, valida limites e descarta sobreposições para nunca corromper o texto de saída.
+  function normalizarFindings(text, lista) {
+    const filtrados = [];
+    for (const f of lista) {
+      if (!f || typeof f.entity !== "string") continue;
+      if (!Number.isInteger(f.start) || !Number.isInteger(f.end)) continue;
+      if (f.start < 0 || f.end <= f.start || f.end > text.length) continue;
+      filtrados.push(f);
+    }
+    filtrados.sort((a, b) => (a.start - b.start) || (b.end - a.end));
+
+    const aceitos = [];
+    for (const f of filtrados) {
+      const ultimo = aceitos[aceitos.length - 1];
+      if (ultimo && f.start < ultimo.end) continue;
+      aceitos.push(f);
+    }
+    return aceitos;
+  }
+
   async function anonymize(text, findings, options = {}) {
     if (typeof text !== "string") {
       throw new TypeError("Anonimizador recebeu texto inválido.");
     }
     const mode = options.mode && MODES[options.mode] ? options.mode : "tag";
     const allowReversal = mode === "tag_num" && options.allowReversal === true;
-    const lista = Array.isArray(findings) ? findings : [];
+    const lista = normalizarFindings(text, Array.isArray(findings) ? findings : []);
 
     const counters = {};
     const valueToToken = new Map();

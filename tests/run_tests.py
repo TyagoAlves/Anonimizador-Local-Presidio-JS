@@ -116,6 +116,41 @@ def get_json(port, path):
     return json.loads(data)
 
 
+def find_browser():
+    """Localiza Edge/Chrome/Chromium (permite sobrescrever com ANON_BROWSER)."""
+    candidates = [
+        os.environ.get("ANON_BROWSER"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        "/usr/bin/microsoft-edge",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    for name in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise SystemExit(
+        "ERRO: navegador Chromium/Edge não encontrado. Defina ANON_BROWSER com o caminho do executável."
+    )
+
+
+def porta_livre():
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+    finally:
+        sock.close()
+
+
 def main():
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -130,14 +165,14 @@ def main():
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
 
-    msedge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+    browser = find_browser()
     tmp_dir = tempfile.mkdtemp(prefix="anon_tests_")
-    cdp_port = 9240
+    cdp_port = porta_livre()
     url = f"http://127.0.0.1:{http_port}/tests/tests.html"
 
     proc = subprocess.Popen(
         [
-            msedge,
+            browser,
             f"--user-data-dir={tmp_dir}",
             "--no-first-run",
             "--no-default-browser-check",

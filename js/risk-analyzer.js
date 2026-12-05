@@ -9,10 +9,23 @@
 
   const ns = (root.PresidioLocal = root.PresidioLocal || {});
 
-  const HIGH_SENSITIVITY_ENTITIES = new Set(["CPF", "CNPJ", "CARTAO", "CREDENCIAL", "DOCUMENTO"]);
+  const HIGH_SENSITIVITY_ENTITIES = new Set(["CPF", "CNPJ", "CARTAO", "CREDENCIAL", "DOCUMENTO", "PROCESSO"]);
 
   function rangeOverlapsFindings(start, end, findings) {
     return findings.some(f => !(end <= f.start || start >= f.end));
+  }
+
+  // Um termo de contexto ("senha", "chave privada") deixa de ser suspeita crítica
+  // quando há uma entidade de alta sensibilidade próxima na mesma linha — caso
+  // contrário o fail-closed bloquearia até textos corretamente anonimizados.
+  function temAchadoSensivelProximo(text, start, end, findings, janela) {
+    return findings.some(f => {
+      if (!HIGH_SENSITIVITY_ENTITIES.has(f.entity)) return false;
+      const distancia = f.start >= end ? f.start - end : (start >= f.end ? start - f.end : 0);
+      if (distancia > janela) return false;
+      const trecho = text.slice(Math.min(start, f.start), Math.max(end, f.end));
+      return !trecho.includes("\n");
+    });
   }
 
   function analyzeRisk(text, findings, options = {}) {
@@ -96,7 +109,8 @@
       // 4c. Palavras-chave sensíveis (senha, chave privada, salário, prontuário) sem detecção próxima
       const sensitiveKwRe = /\b(?:-----BEGIN\s+[A-Z ]+PRIVATE KEY-----|chave\s+privada|private\s+key|segredo|prontu[áa]rio|sal[áa]rio)\b/gi;
       while ((m = sensitiveKwRe.exec(text)) !== null) {
-        if (!rangeOverlapsFindings(m.index, m.index + m[0].length, lista)) {
+        if (!rangeOverlapsFindings(m.index, m.index + m[0].length, lista) &&
+            !temAchadoSensivelProximo(text, m.index, m.index + m[0].length, lista, 80)) {
           unverifiedSuspects.push({
             type: "CONTEXTO_SENSIVEL_NAO_ANONIMIZADO",
             start: m.index,

@@ -308,11 +308,12 @@ Token informado: sk-live1234567890abcdef`;
   btnDownload.addEventListener("click", () => {
     if (!lastState.approved || !lastState.outputText) return;
     const blob = new Blob([lastState.outputText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = "texto-protegido.txt";
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
   btnRevert.addEventListener("click", () => {
@@ -340,13 +341,24 @@ Token informado: sk-live1234567890abcdef`;
   });
 
   const fileInput = document.getElementById("fileInput");
+  const LIMITE_ARQUIVO_BYTES = 5 * 1024 * 1024;
   document.getElementById("btnUpload").addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async () => {
     const f = fileInput.files && fileInput.files[0];
     if (!f) return;
-    inputEl.value = await f.text();
-    executar();
-    fileInput.value = "";
+    if (f.size > LIMITE_ARQUIVO_BYTES) {
+      statusMsg.textContent = "Arquivo ignorado: excede o limite de 5 MB para processamento local seguro.";
+      fileInput.value = "";
+      return;
+    }
+    try {
+      inputEl.value = await f.text();
+      executar();
+    } catch (_) {
+      statusMsg.textContent = "Falha ao ler o arquivo selecionado. Nenhum conteúdo foi processado.";
+    } finally {
+      fileInput.value = "";
+    }
   });
 
   document.getElementById("btnTheme").addEventListener("click", (e) => {

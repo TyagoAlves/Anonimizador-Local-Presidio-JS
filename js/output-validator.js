@@ -31,6 +31,15 @@
     return out;
   }
 
+  // Compara valores respeitando limites de palavra: evita bloquear a saída quando
+  // o valor sensível é apenas substring de uma palavra comum (ex.: "Ana" em "Análise").
+  function contemValorDelimitado(source, value) {
+    if (!value || value.length < 3) return false;
+    const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(^|[^0-9A-Za-z])${escaped}(?=$|[^0-9A-Za-z])`);
+    return re.test(source);
+  }
+
   function runIndependentChecks(scrubbedText) {
     const issues = [];
     const det = ns.Detector;
@@ -46,6 +55,23 @@
     }
     if (/\bBearer[ \t]+[A-Za-z0-9._\-]{16,}\b/i.test(scrubbedText)) {
       issues.push({ code: "LEAK_BEARER", message: "Possível token Bearer remanescente na saída." });
+    }
+
+    // 2b. Verificações independentes do Detector para outras classes de PII
+    if (/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/.test(scrubbedText)) {
+      issues.push({ code: "LEAK_EMAIL", message: "E-mail remanescente na saída." });
+    }
+    if (/\b[A-Za-z0-9._%+-]+[ \t]*[\[\(][ \t]*(?:arroba|at)[ \t]*[\]\)][ \t]*[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/i.test(scrubbedText)) {
+      issues.push({ code: "LEAK_EMAIL_OFUSCADO", message: "E-mail ofuscado remanescente na saída." });
+    }
+    if (/\b\d{5}-\d{3}\b/.test(scrubbedText)) {
+      issues.push({ code: "LEAK_CEP", message: "CEP remanescente na saída." });
+    }
+    if (/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/.test(scrubbedText)) {
+      issues.push({ code: "LEAK_IP", message: "Endereço IP remanescente na saída." });
+    }
+    if (/(?:^|[^\d])(?:\+55[ \t]?)?(?:\(\d{2}\)[ \t]?|\d{2}[ \t])(?:9\d{4}|\d{4})[-\s]?\d{4}\b/.test(scrubbedText)) {
+      issues.push({ code: "LEAK_PHONE_FORMATTED", message: "Telefone formatado remanescente na saída." });
     }
 
     // 3. CPF/CNPJ formatado remanescente (mesmo com dígito inválido — suspeita não resolvida)
@@ -116,7 +142,7 @@
     }
 
     // 3. Verificar se algum valor original sensível permaneceu intacto na saída
-    const leakedOriginals = findings.filter(f => f.value && f.value.length >= 3 && outputText.includes(f.value));
+    const leakedOriginals = findings.filter(f => f.value && f.value.length >= 3 && contemValorDelimitado(outputText, f.value));
     if (leakedOriginals.length > 0) {
       reasons.push({
         code: "ORIGINAL_VALUE_REMAINING",

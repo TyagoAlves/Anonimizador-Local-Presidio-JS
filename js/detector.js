@@ -20,7 +20,9 @@
     { id: "TELEFONE", label: "Telefone (BR/Intl)", defaultOn: true },
     { id: "PESSOA", label: "Nome / Pessoa", defaultOn: true },
     { id: "CARTAO", label: "Cartão de Crédito", defaultOn: true },
-    { id: "DOCUMENTO", label: "RG / CNH / PIS", defaultOn: true },
+    { id: "DOCUMENTO", label: "RG / CNH / PIS / Matrícula", defaultOn: true },
+    { id: "PROCESSO", label: "Nº de Processo (CNJ)", defaultOn: true },
+    { id: "ENDERECO", label: "Endereço", defaultOn: true },
     { id: "CEP", label: "CEP", defaultOn: true },
     { id: "IP", label: "Endereço IP", defaultOn: true },
     { id: "PLACA", label: "Placa Veículo", defaultOn: true },
@@ -199,6 +201,63 @@
     return dt.getFullYear() === ano && dt.getMonth() === mes - 1 && dt.getDate() === dia;
   }
 
+  function validarProcessoCNJ(str) {
+    const m = /^(\d{7})-(\d{2})\.(\d{4})\.(\d)\.(\d{2})\.(\d{4})$/.exec((str || "").trim());
+    if (!m) return false;
+    const ano = parseInt(m[3], 10);
+    const segmento = parseInt(m[4], 10);
+    const tribunal = parseInt(m[5], 10);
+    return ano >= 1900 && ano <= 2099 && segmento >= 1 && segmento <= 9 && tribunal >= 0 && tribunal <= 27;
+  }
+
+  // DDDs brasileiros válidos (faixas ANATEL) — reduz falsos positivos em telefones sem máscara.
+  const DDDS_BR = new Set([
+    11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 24, 27, 28,
+    31, 32, 33, 34, 35, 37, 38, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+    51, 53, 54, 55, 61, 62, 63, 64, 65, 66, 67, 68, 69,
+    71, 73, 74, 75, 77, 79, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    91, 92, 93, 94, 95, 96, 97, 98, 99
+  ]);
+
+  // ==================== NORMALIZAÇÃO DEFENSIVA ====================
+  // Remove caracteres invisíveis e converte homóglifos numéricos (largura total,
+  // arábico-índico) antes da detecção, preservando o mapeamento para os índices
+  // do texto original. Assim, tentativas de evasão continuam sendo detectadas e
+  // a substituição continua acontecendo nas posições corretas do texto colado.
+
+  const INVISIVEIS_RE = /[\u00AD\u200B-\u200D\u2060\uFEFF]/;
+  const DIGITOS_HOMOGLIFOS = (() => {
+    const map = new Map();
+    const registrar = (chars) => {
+      for (let i = 0; i < chars.length; i++) map.set(chars[i], String(i));
+    };
+    registrar("٠١٢٣٤٥٦٧٨٩"); // Arábico-índico
+    registrar("۰۱۲۳۴۵۶۷۸۹"); // Arábico-índico estendido
+    return map;
+  })();
+
+  function construirVisaoNormalizada(text) {
+    let normalizado = "";
+    const inicios = [];
+    const fins = [];
+    let offset = 0;
+
+    for (const ch of text) {
+      const chInicio = offset;
+      offset += ch.length;
+      if (INVISIVEIS_RE.test(ch)) continue;
+
+      const mapeado = DIGITOS_HOMOGLIFOS.get(ch) || ch.normalize("NFKC");
+      for (let k = 0; k < mapeado.length; k++) {
+        normalizado += mapeado[k];
+        inicios.push(chInicio);
+        fins.push(offset);
+      }
+    }
+
+    return { text: normalizado, inicios, fins };
+  }
+
   // ==================== DETECÇÃO DE NOMES EM PT-BR ====================
 
   function ehPalavraCapitalizada(w) {
@@ -246,6 +305,11 @@
       "obrigado", "obrigada", "senhor", "senhora", "doutor", "doutora", "amigo", "amiga",
       "colega", "gerente", "gestor", "diretor", "diretora", "coordenador", "coordenadora",
       "supervisor", "supervisora", "analista", "cliente", "titular", "responsavel"
+    ]);
+    // Gatilhos conservadores para nomes escritos em caixa baixa ("conversei com maria")
+    const GATILHOS_MINUSCULOS = new Set([
+      "com", "para", "por", "falei", "conversei", "liguei", "avisei", "enviei",
+      "procurei", "contatei", "chamei", "oi", "ola", "prezado", "prezada", "obrigado", "obrigada"
     ]);
     const GATILHOS_COMPOSTOS_DE = new Set([
       "departamento", "equipe", "time", "setor", "sala", "mesa", "conta", "cartao", "cpf",
@@ -317,11 +381,42 @@
 
     for (let i = 0; i < tokens.length; i++) {
       const tk = tokens[i];
-      if (!ehPalavraCapitalizada(tk.word)) continue;
       if (STOPWORDS_PESSOA.has(tk.norm)) continue;
 
       const ehPrenome = PRENOMES_BR.has(tk.norm);
       if (!ehPrenome) continue;
+
+      // Nome em caixa baixa: só aceita após gatilho forte de contexto pessoal
+      // (ex.: "conversei com maria"), com confiança menor e revisão recomendada.
+      if (!ehPalavraCapitalizada(tk.word)) {
+        if (i === 0) continue;
+        const prevLower = tokens[i - 1];
+        const gapLower = text.slice(prevLower.end, tk.start);
+        if (!/^[ \t]+$/.test(gapLower)) continue;
+        if (!GATILHOS_MINUSCULOS.has(prevLower.norm)) continue;
+
+        let fimLower = i;
+        let jLower = i + 1;
+        while (jLower < tokens.length && (jLower - i) <= 3) {
+          const betweenLower = text.slice(tokens[jLower - 1].end, tokens[jLower].start);
+          if (!/^[ \t]+$/.test(betweenLower)) break;
+          if (!SOBRENOMES_BR.has(tokens[jLower].norm)) break;
+          fimLower = jLower;
+          jLower++;
+        }
+
+        const fimSpanLower = tokens[fimLower].end;
+        addMatch(
+          "PESSOA",
+          tk.start,
+          fimSpanLower,
+          text.slice(tk.start, fimSpanLower),
+          fimLower > i ? 0.76 : 0.72,
+          "lexico-minusculo-ptbr"
+        );
+        i = fimLower;
+        continue;
+      }
 
       // Tentar expandir para nome composto (ex.: "Maria Clara Souza", "João da Silva")
       let endIdx = i;
@@ -430,19 +525,60 @@
       : new Set(ENTITIES.filter(e => e.defaultOn).map(e => e.id));
     const customTermsRaw = typeof options.customTerms === "string" ? options.customTerms : "";
 
+    const originalText = text;
+    const view = construirVisaoNormalizada(originalText);
+    const scanText = view.text;
     const results = [];
 
-    function addMatch(entity, start, end, value, score, source) {
+    function addRawMatch(entity, start, end, value, score, source) {
       if (!enabledSet.has(entity)) return;
-      if (start < 0 || end <= start || end > text.length) return;
+      if (start < 0 || end <= start || end > originalText.length) return;
+      if (!value) return;
       results.push({ entity, start, end, value, score, source: source || "regex" });
+    }
+
+    // Recebe índices no texto normalizado e devolve o trecho exato do texto original.
+    function addMatch(entity, start, end, _value, score, source) {
+      if (start < 0 || end <= start || start >= view.inicios.length || end > view.fins.length) return;
+      const inicioOriginal = view.inicios[start];
+      const fimOriginal = view.fins[end - 1];
+      if (inicioOriginal === undefined || fimOriginal === undefined || fimOriginal <= inicioOriginal) return;
+      addRawMatch(
+        entity,
+        inicioOriginal,
+        fimOriginal,
+        originalText.slice(inicioOriginal, fimOriginal),
+        score,
+        source
+      );
+    }
+
+    // Endereço consome o restante da linha (até fim de frase) e exige número.
+    // Isso evita que CPF/telefone/nome dentro do endereço sejam substituídos
+    // separadamente e deixem o logradouro parcialmente exposto.
+    function scanEnderecos() {
+      if (!enabledSet.has("ENDERECO")) return;
+      const re = /\b(?:Rua|R\.|Avenida|Av\.|Alameda|Al\.|Travessa|Tv\.|Praça|Praca|Rodovia|Rod\.|Estrada|Estr\.|Largo|Viela|Servidão|Servidao)[ \t]+[^\n]{2,300}/gi;
+      let m;
+      while ((m = re.exec(scanText)) !== null) {
+        let val = m[0];
+        const corteFrase = /\.\s+[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ]/.exec(val);
+        if (corteFrase) val = val.slice(0, corteFrase.index);
+        val = val.replace(/[\s.;,]+$/, "");
+        if (!/\d/.test(val)) continue;
+        addMatch("ENDERECO", m.index, m.index + val.length, val, 0.995, "regex-endereco");
+      }
     }
 
     function scanRegex(entity, regex, scoreFn, source) {
       if (!enabledSet.has(entity)) return;
       regex.lastIndex = 0;
       let m;
-      while ((m = regex.exec(text)) !== null) {
+      while ((m = regex.exec(scanText)) !== null) {
+        if (m[0].length === 0) {
+          regex.lastIndex++;
+          continue;
+        }
         const val = m[1] !== undefined ? m[1] : m[0];
         const offset = m[1] !== undefined ? m.index + m[0].indexOf(m[1]) : m.index;
         const score = typeof scoreFn === "function" ? scoreFn(val, m) : scoreFn;
@@ -450,15 +586,18 @@
       }
     }
 
-    // 1. E-mail
+    // 1. E-mail (inclusive forma ofuscada "maria [arroba] empresa.com")
     scanRegex("EMAIL", /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, 0.96, "regex-email");
+    scanRegex("EMAIL", /\b[A-Za-z0-9._%+-]+[ \t]*[\[\(][ \t]*(?:arroba|at)[ \t]*[\]\)][ \t]*[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gi, 0.90, "regex-email-ofuscado");
 
-    // 2. CNPJ (estritamente validado matematicamente)
+    // 2. CNPJ (estritamente validado matematicamente, com ou sem máscara)
     scanRegex("CNPJ", /\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, v => (validarCNPJ(v) ? 0.99 : 0), "checksum-cnpj");
+    scanRegex("CNPJ", /\b\d{2}[ \t]\d{3}[ \t]\d{3}[ \t]\d{4}[ \t]\d{2}\b/g, v => (validarCNPJ(v) ? 0.96 : 0), "checksum-cnpj");
     scanRegex("CNPJ", /\b\d{14}\b/g, v => (validarCNPJ(v) ? 0.93 : 0), "checksum-cnpj");
 
-    // 3. CPF (estritamente validado matematicamente)
+    // 3. CPF (estritamente validado matematicamente, com ou sem máscara)
     scanRegex("CPF", /\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, v => (validarCPF(v) ? 0.99 : 0), "checksum-cpf");
+    scanRegex("CPF", /\b\d{3}[ \t]\d{3}[ \t]\d{3}[ \t]\d{2}\b/g, v => (validarCPF(v) ? 0.97 : 0), "checksum-cpf");
     scanRegex("CPF", /\b\d{11}\b/g, v => (validarCPF(v) ? 0.95 : 0), "checksum-cpf");
 
     // 4. Cartão de Crédito (validação Luhn obrigatória)
@@ -468,54 +607,76 @@
       return validarLuhn(digits) ? 0.97 : 0;
     }, "luhn-cartao");
 
-    // 5. Telefone brasileiro (exige separador/formatação para evitar colisão com documentos numéricos) e internacional
-    scanRegex("TELEFONE", /(?:^|[^\d])((?:\+55[ \t]?)?(?:\(\d{2}\)[ \t]?|\d{2}[ \t])(?:9\d{4}|\d{4})[-\s]?\d{4})\b/g, 0.91, "regex-tel-br");
+    // 5. Telefone brasileiro (com e sem máscara) e internacional
+    scanRegex("TELEFONE", /(?:^|[^\d])((?:\+55[ \t]?)?(?:\(\d{2}\)[ \t]?|\d{2}[ \t])(?:9\d{4}|\d{4})[-\s]?\d{4})\b/g, v => {
+      const d = v.replace(/\D/g, "");
+      const semPais = d.length > 11 && d.startsWith("55") ? d.slice(2) : d;
+      return DDDS_BR.has(parseInt(semPais.slice(0, 2), 10)) ? 0.91 : 0.70;
+    }, "regex-tel-br");
+    // Celular sem máscara: 11 dígitos com DDD válido e nono dígito 9.
+    scanRegex("TELEFONE", /\b\d{2}9\d{8}\b/g, v => (DDDS_BR.has(parseInt(v.slice(0, 2), 10)) ? 0.86 : 0), "regex-tel-br-sem-mascara");
     scanRegex("TELEFONE", /\+(?!55\b)\d{1,3}[ \t.-]?(?:\(?\d{1,4}\)?[ \t.-]?){2,4}\d{2,4}\b/g, v => {
       const digits = v.replace(/\D/g, "");
       return digits.length >= 9 && digits.length <= 15 ? 0.89 : 0;
     }, "regex-tel-intl");
 
-    // 6. Documentos com contexto (RG, CNH, PIS, PASEP, NIT, Passaporte)
-    scanRegex("DOCUMENTO", /\b(?:RG|CNH|PIS|PASEP|NIT|Passaporte)[ \t]*[:#\-]?[ \t]*([A-Z0-9.\-\/]{6,18})\b/gi, 0.95, "contexto-doc");
+    // 6. Documentos com contexto (RG, CNH, PIS, matrícula, conselhos profissionais)
+    scanRegex("DOCUMENTO", /\b(?:RG|CNH|PIS|PASEP|NIT|Passaporte|Matr[íi]cula|Registro|Inscri[çc][ãa]o|OAB|CRM|CREA)[ \t]*[:#\-]?[ \t]*([A-Z0-9.\-\/]{4,18})\b/gi, 0.95, "contexto-doc");
 
     // 7. Data de nascimento com contexto e data válida
     scanRegex("DATA_NASC", /\b(?:nasc(?:imento|ido|ida)?|DN|data\s+de\s+nascimento)[ \t]*(?:em|:|-)?[ \t]*(\d{2}\/\d{2}\/\d{4})\b/gi, v => (validarDataBR(v) ? 0.90 : 0), "contexto-data");
 
-    // 8. CEP
+    // 8. Número de processo judicial (padrão CNJ)
+    scanRegex("PROCESSO", /\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/g, v => (validarProcessoCNJ(v) ? 0.94 : 0), "regex-processo-cnj");
+
+    // 9. CEP
     scanRegex("CEP", /\b(?:CEP[ \t]*[:#\-]?[ \t]*)?(\d{5}-\d{3})\b/gi, 0.85, "regex-cep");
 
-    // 9. Endereço IPv4 e IPv6
+    // 10. Endereço (logradouro + restante da linha contendo número)
+    scanEnderecos();
+
+    // 11. Endereço IPv4 e IPv6
     scanRegex("IP", /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, 0.90, "regex-ipv4");
     scanRegex("IP", /(?:^|[^\w:])((?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|:(?::[0-9a-fA-F]{1,4}){1,7})(?=$|[^\w:])/g, 0.88, "regex-ipv6");
 
-    // 10. Placa de veículo BR (Mercosul e antiga)
+    // 12. Placa de veículo BR (Mercosul e antiga)
     scanRegex("PLACA", /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/g, 0.83, "regex-placa");
 
-    // 11. Tokens, chaves de API, JWT e credenciais
+    // 13. Tokens, chaves de API, JWT e credenciais
     scanRegex("CREDENCIAL", /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, 0.97, "regex-token");
     scanRegex("CREDENCIAL", /\bBearer[ \t]+([A-Za-z0-9._\-]{16,})\b/gi, 0.95, "regex-bearer");
     scanRegex("CREDENCIAL", /\b(?:senha|password|api[_-]?key|secret|access[_-]?token)[ \t]*[:=][ \t]*([^\s,;]{6,})/gi, 0.93, "contexto-credencial");
+    scanRegex("CREDENCIAL", /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, 0.99, "regex-chave-privada");
 
-    // 12. Nomes de Pessoas em PT-BR
+    // 14. Nomes de Pessoas em PT-BR
     if (enabledSet.has("PESSOA")) {
-      detectarPessoasPTBR(text, addMatch);
+      detectarPessoasPTBR(scanText, addMatch);
     }
 
-    // 13. Termos personalizados
+    // 15. Termos personalizados
     if (enabledSet.has("CUSTOM") && customTermsRaw.trim()) {
       const terms = customTermsRaw.split(",").map(s => s.trim()).filter(s => s.length >= 2);
       for (const term of terms) {
-        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const termNorm = construirVisaoNormalizada(term).text;
+        if (!termNorm) continue;
+        const escaped = termNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         scanRegex("CUSTOM", new RegExp(escaped, "gi"), 0.99, "custom-term");
       }
     }
 
-    // 14. Provedores NER locais opcionais (se registrados)
+    // 16. Provedores NER locais opcionais (índices no texto original, sem remapeamento)
     for (const provider of nerProviders) {
-      const extra = provider(text) || [];
+      const extra = provider(originalText) || [];
       for (const item of extra) {
         if (item && typeof item.start === "number" && typeof item.end === "number") {
-          addMatch(item.entity || "PESSOA", item.start, item.end, text.slice(item.start, item.end), item.score || 0.85, "ner-local");
+          addRawMatch(
+            item.entity || "PESSOA",
+            item.start,
+            item.end,
+            originalText.slice(item.start, item.end),
+            item.score || 0.85,
+            "ner-local"
+          );
         }
       }
     }
@@ -543,6 +704,7 @@
     validarCNPJ,
     validarLuhn,
     validarDataBR,
+    validarProcessoCNJ,
     registerNerProvider,
     clearNerProviders
   };

@@ -1,6 +1,9 @@
 /**
  * Suíte de Testes Automatizados — Anonimizador Local (Presidio-JS).
- * Cobre casos positivos, negativos, segurança criptográfica, reversão e política fail-closed.
+ *
+ * Cobre casos positivos, negativos, adversariais (evasão), segurança criptográfica,
+ * reversão e política fail-closed. A aprovação da suíte NÃO prova detecção universal:
+ * valida apenas os cenários explicitamente cobertos.
  */
 (function (root) {
   "use strict";
@@ -16,14 +19,64 @@
     return findings.some(f => f.entity === entity && (expectedValue === undefined || f.value === expectedValue));
   }
 
+  function apenasEntidades(findings) {
+    return Array.from(new Set(findings.map(f => f.entity))).sort();
+  }
+
+  async function pipeline(text, options = {}) {
+    const mode = options.mode || "tag";
+    const allowReversal = options.allowReversal === true;
+    const findings = Detector.detect(text, {
+      enabledEntities: options.enabledEntities,
+      customTerms: options.customTerms
+    });
+    const risk = RiskAnalyzer.analyzeRisk(text, findings, { mode, allowReversal });
+    const anon = await Anonymizer.anonymize(text, findings, {
+      mode,
+      allowReversal,
+      cryptoProvider: options.cryptoProvider
+    });
+    const validation = OutputValidator.validateOutput({
+      originalText: text,
+      outputText: anon.text,
+      findings: anon.findings,
+      mode,
+      enabledEntities: options.enabledEntities,
+      customTerms: options.customTerms,
+      riskReport: risk
+    });
+    return { findings, risk, anon, validation };
+  }
+
+  function motivoBloqueio(validation) {
+    return validation.reasons.map(r => r.code).join(",");
+  }
+
   const tests = [
-    // 1. CPF válido e inválido
+    // ==================== DOCUMENTOS ====================
     {
       name: "CPF válido (formatado e numérico) deve ser detectado",
       run: () => {
         const f = Detector.detect("CPF 529.982.247-25 e sem máscara 52998224725");
         assert(hasEntity(f, "CPF", "529.982.247-25"), "CPF formatado válido não detectado");
         assert(hasEntity(f, "CPF", "52998224725"), "CPF numérico válido não detectado");
+      }
+    },
+    {
+      name: "CPF com espaços, largura total e caracteres invisíveis é detectado e removido",
+      run: async () => {
+        const variantes = [
+          "CPF 529 982 247 25",
+          "CPF ５２９.９８２.２４７-２５",
+          "CPF 529\u200B.982\u200B.247-25"
+        ];
+        for (const txt of variantes) {
+          const f = Detector.detect(txt);
+          assert(hasEntity(f, "CPF"), "CPF evadido não detectado: " + JSON.stringify(txt));
+          const res = await Anonymizer.anonymize(txt, f, { mode: "tag" });
+          assert(res.text === "CPF <CPF>", "Substituição de CPF evadido falhou: " + res.text);
+          assert(!/\d/.test(res.text), "Sobraram dígitos do CPF evadido: " + res.text);
+        }
       }
     },
     {
@@ -36,14 +89,22 @@
         assert(risk.unverifiedSuspects.some(s => s.type === "DOCUMENTO_INVALIDO_SUSPEITO"), "RiskAnalyzer não sinalizou CPF formatado inválido");
       }
     },
-
-    // 2. CNPJ válido e inválido
     {
-      name: "CNPJ válido (formatado e numérico) deve ser detectado",
+      name: "CPF numérico válido não é reclassificado como telefone",
       run: () => {
-        const f = Detector.detect("CNPJ 11.222.333/0001-81 e 11222333000181");
-        assert(hasEntity(f, "CNPJ", "11.222.333/0001-81"), "CNPJ formatado não detectado");
-        assert(hasEntity(f, "CNPJ", "11222333000181"), "CNPJ numérico não detectado");
+        const f = Detector.detect("52998224725");
+        assert(hasEntity(f, "CPF"), "CPF numérico não detectado");
+        assert(!hasEntity(f, "TELEFONE"), "CPF foi incorretamente classificado como telefone");
+      }
+    },
+    {
+      name: "CNPJ válido (formatado, com espaços e numérico) deve ser detectado",
+      run: () => {
+        const f = Detector.detect("CNPJ 11.222.333/0001-81 e 11 222 333 0001 81 e 11222333000181");
+        const valores = f.filter(x => x.entity === "CNPJ").map(x => x.value);
+        assert(valores.includes("11.222.333/0001-81"), "CNPJ formatado não detectado");
+        assert(valores.includes("11 222 333 0001 81"), "CNPJ com espaços não detectado");
+        assert(valores.includes("11222333000181"), "CNPJ numérico não detectado");
       }
     },
     {
@@ -53,73 +114,72 @@
         assert(!hasEntity(f, "CNPJ"), "CNPJ inválido foi aceito como válido");
       }
     },
-
-    // 3. E-mails
     {
-      name: "E-mail válido detectado e strings incompletas rejeitadas",
+      name: "Cartão com Luhn válido detectado (com e sem separador) e Luhn inválido rejeitado",
       run: () => {
-        const f1 = Detector.detect("Contato: maria.souza+ti@empresa.com.br");
-        assert(hasEntity(f1, "EMAIL", "maria.souza+ti@empresa.com.br"), "E-mail válido não detectado");
-        const f2 = Detector.detect("Incompleto: usuario@ ou @dominio");
-        assert(!hasEntity(f2, "EMAIL"), "Falso positivo de e-mail");
+        assert(hasEntity(Detector.detect("Cartão: 4532-0151-1283-0366"), "CARTAO", "4532-0151-1283-0366"), "Cartão com hífen não detectado");
+        assert(hasEntity(Detector.detect("Cartão: 4532015112830366"), "CARTAO", "4532015112830366"), "Cartão numérico não detectado");
+        assert(!hasEntity(Detector.detect("Protocolo: 4532-0151-1283-0367"), "CARTAO"), "Número com Luhn inválido foi aceito como cartão");
       }
     },
-
-    // 4. Telefones BR e internacionais
     {
-      name: "Telefones brasileiros e internacionais detectados; números curtos ignorados",
+      name: "RG, CNH, PIS e matrícula com contexto detectados",
       run: () => {
-        const f = Detector.detect("BR: (11) 98765-4321, +55 21 3333-4444 | Intl: +1 415-555-2671, +351 912 345 678");
-        assert(f.filter(x => x.entity === "TELEFONE").length >= 4, "Nem todos os telefones BR/Intl foram detectados");
-        const fNeg = Detector.detect("Pedido 1234-56 sem DDD");
-        assert(!hasEntity(fNeg, "TELEFONE"), "Falso positivo de telefone em número curto");
+        const f = Detector.detect("RG: 12.345.678-9 | CNH: 04321987654 | PIS: 120.56789.12-3 | Matrícula: 12345678");
+        assert(f.filter(x => x.entity === "DOCUMENTO").length === 4, "RG/CNH/PIS/Matrícula não detectados corretamente");
       }
     },
-
-    // 5. Cartão de crédito (Luhn)
     {
-      name: "Cartão com Luhn válido detectado e número com Luhn inválido rejeitado",
+      name: "Número de processo judicial (CNJ) válido detectado e ano inválido rejeitado",
       run: () => {
-        const fOk = Detector.detect("Cartão: 4532-0151-1283-0366");
-        assert(hasEntity(fOk, "CARTAO", "4532-0151-1283-0366"), "Cartão Luhn válido não detectado");
-        const fBad = Detector.detect("Protocolo: 4532-0151-1283-0367");
-        assert(!hasEntity(fBad, "CARTAO"), "Número com Luhn inválido foi aceito como cartão");
+        assert(hasEntity(Detector.detect("Processo 0001234-56.2024.8.26.0100 em segredo."), "PROCESSO", "0001234-56.2024.8.26.0100"), "Processo CNJ válido não detectado");
+        assert(!hasEntity(Detector.detect("Processo 0001234-56.1800.8.26.0100."), "PROCESSO"), "Processo CNJ com ano inválido foi aceito");
       }
     },
-
-    // 6. RG, CNH e PIS
     {
-      name: "RG, CNH e PIS com contexto detectados",
+      name: "Data de nascimento válida detectada; data impossível ou sem contexto ignorada",
       run: () => {
-        const f = Detector.detect("RG: 12.345.678-9 | CNH: 04321987654 | PIS: 120.56789.12-3");
-        assert(f.filter(x => x.entity === "DOCUMENTO").length === 3, "RG/CNH/PIS não detectados corretamente");
+        assert(hasEntity(Detector.detect("Data de nascimento: 14/05/1991"), "DATA_NASC", "14/05/1991"), "Data de nascimento válida não detectada");
+        assert(!hasEntity(Detector.detect("Data de nascimento: 31/02/1991"), "DATA_NASC"), "Data impossível aceita");
+        assert(!hasEntity(Detector.detect("Prazo de entrega: 14/05/2026"), "DATA_NASC"), "Data comum sem contexto de nascimento marcada como DATA_NASC");
       }
     },
-
-    // 7. CEP
     {
       name: "CEP detectado e sequência fora do padrão ignorada",
       run: () => {
-        const f = Detector.detect("Endereço CEP 01310-100");
-        assert(hasEntity(f, "CEP", "01310-100"), "CEP não detectado");
-        const fNeg = Detector.detect("Código 1234-567");
-        assert(!hasEntity(fNeg, "CEP"), "Falso positivo de CEP");
+        assert(hasEntity(Detector.detect("Endereço CEP 01310-100"), "CEP", "01310-100"), "CEP não detectado");
+        assert(!hasEntity(Detector.detect("Código 1234-567"), "CEP"), "Falso positivo de CEP");
       }
     },
 
-    // 8. Endereços IP (IPv4 e IPv6)
+    // ==================== CONTATO E REDE ====================
+    {
+      name: "E-mail válido detectado, ofuscado detectado e strings incompletas rejeitadas",
+      run: () => {
+        assert(hasEntity(Detector.detect("Contato: maria.souza+ti@empresa.com.br"), "EMAIL", "maria.souza+ti@empresa.com.br"), "E-mail válido não detectado");
+        assert(hasEntity(Detector.detect("Contato: maria [arroba] empresa.com.br"), "EMAIL"), "E-mail ofuscado não detectado");
+        assert(!hasEntity(Detector.detect("Incompleto: usuario@ ou @dominio"), "EMAIL"), "Falso positivo de e-mail");
+      }
+    },
+    {
+      name: "Telefones BR (formatado, +55, sem máscara) e internacionais detectados; DDD inválido rejeitado",
+      run: () => {
+        const f = Detector.detect("BR: (11) 98765-4321, +55 21 3333-4444, 11987654321 | Intl: +1 415-555-2671, +351 912 345 678");
+        assert(f.filter(x => x.entity === "TELEFONE").length >= 5, "Nem todos os telefones BR/Intl foram detectados");
+        assert(!hasEntity(Detector.detect("Pedido 1234-56 sem DDD"), "TELEFONE"), "Falso positivo de telefone em número curto");
+        assert(!hasEntity(Detector.detect("Número 09987654321"), "TELEFONE"), "Telefone sem máscara com DDD inválido foi aceito");
+      }
+    },
     {
       name: "IPv4 e IPv6 válidos detectados; IPv4 fora de faixa rejeitado",
       run: () => {
-        const f = Detector.detect("Servidor 192.168.15.42 e IPv6 2001:db8::1");
+        const f = Detector.detect("Servidor 192.168.15.42 e IPv6 2001:db8::1 e fe80::1");
         assert(hasEntity(f, "IP", "192.168.15.42"), "IPv4 não detectado");
         assert(hasEntity(f, "IP", "2001:db8::1"), "IPv6 não detectado");
-        const fNeg = Detector.detect("Versão 999.999.1.1");
-        assert(!hasEntity(fNeg, "IP"), "IPv4 inválido detectado");
+        assert(hasEntity(f, "IP", "fe80::1"), "IPv6 link-local não detectado");
+        assert(!hasEntity(Detector.detect("Versão 999.999.1.1"), "IP"), "IPv4 inválido detectado");
       }
     },
-
-    // 9. Placas de veículos
     {
       name: "Placas Mercosul e antiga detectadas",
       run: () => {
@@ -128,44 +188,70 @@
         assert(hasEntity(f, "PLACA", "XYZ-9876"), "Placa antiga não detectada");
       }
     },
-
-    // 10. Tokens e credenciais
     {
-      name: "Tokens de API, Bearer e senha inline detectados",
+      name: "Tokens de API, JWT, Bearer e senha inline detectados",
       run: () => {
-        const f = Detector.detect("Chave sk-live1234567890abcdef | Bearer eyJhbGciOiJIUzI1NiJ9abc | senha=MinhaSenhaSegura1");
-        assert(f.filter(x => x.entity === "CREDENCIAL").length >= 3, "Credenciais/tokens não detectados");
+        const f = Detector.detect("Chave sk-live1234567890abcdef | Bearer abcdefghijklmnop1234 | senha=MinhaSenhaSegura1 | eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop");
+        assert(f.filter(x => x.entity === "CREDENCIAL").length >= 4, "Credenciais/tokens não detectados");
+      }
+    },
+    {
+      name: "Chave privada PEM é detectada, removida e a saída é liberada",
+      run: async () => {
+        const txt = "Token:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+        const res = await pipeline(txt);
+        assert(res.findings.some(f => f.entity === "CREDENCIAL"), "Chave privada não detectada");
+        assert(!res.anon.text.includes("PRIVATE KEY"), "Chave privada permaneceu na saída");
+        assert(res.validation.approved === true, "Saída com chave removida foi bloqueada: " + motivoBloqueio(res.validation));
       }
     },
 
-    // 11. Datas de nascimento
+    // ==================== ENDEREÇO ====================
     {
-      name: "Data de nascimento válida detectada; data impossível ou sem contexto ignorada",
+      name: "Endereço com número detectado; logradouro sem número não é marcado",
       run: () => {
-        const f1 = Detector.detect("Data de nascimento: 14/05/1991");
-        assert(hasEntity(f1, "DATA_NASC", "14/05/1991"), "Data de nascimento válida não detectada");
-        const f2 = Detector.detect("Data de nascimento: 31/02/1991");
-        assert(!hasEntity(f2, "DATA_NASC"), "Data impossível aceita");
-        const f3 = Detector.detect("Prazo de entrega: 14/05/2026");
-        assert(!hasEntity(f3, "DATA_NASC"), "Data comum sem contexto de nascimento marcada como DATA_NASC");
+        const f = Detector.detect("Rua das Flores, 123 - Centro, São Paulo - SP");
+        assert(hasEntity(f, "ENDERECO"), "Endereço não detectado");
+        assert(!hasEntity(Detector.detect("Rua das Flores, Centro"), "ENDERECO"), "Logradouro sem número marcado como endereço");
+      }
+    },
+    {
+      name: "Endereço prevalece sobre PII contida nele e não deixa logradouro parcial",
+      run: async () => {
+        const txt = "Rua X, 123, CPF 529.982.247-25, tel (11) 98765-4321";
+        const res = await pipeline(txt);
+        assert(res.findings.length === 1 && res.findings[0].entity === "ENDERECO", "Endereço não absorveu as entidades internas: " + JSON.stringify(apenasEntidades(res.findings)));
+        assert(res.anon.text === "<ENDERECO>", "Saída inesperada: " + res.anon.text);
+        assert(res.validation.approved === true, "Saída bloqueada indevidamente: " + motivoBloqueio(res.validation));
+      }
+    },
+    {
+      name: "Endereço para no fim da frase sem engolir o restante do texto",
+      run: () => {
+        const f = Detector.detect("Rua X, 123. Obrigado pela atenção.");
+        const end = f.find(x => x.entity === "ENDERECO");
+        assert(end && end.value === "Rua X, 123", "Endereço capturou além da frase: " + (end && end.value));
       }
     },
 
-    // 12. Nomes de pessoas em frases naturais PT-BR + falsos positivos + limitação documentada
+    // ==================== NOMES ====================
     {
       name: "Nomes em linguagem natural PT-BR (Maria, João, Ana e nome composto)",
       run: () => {
-        const f1 = Detector.detect("Conversei com Maria ontem.");
-        assert(hasEntity(f1, "PESSOA", "Maria"), "Falhou em detectar 'Maria' em frase natural");
-
-        const f2 = Detector.detect("O responsável foi João.");
-        assert(hasEntity(f2, "PESSOA", "João"), "Falhou em detectar 'João' em frase natural");
-
-        const f3 = Detector.detect("Encaminhar para o departamento de Ana.");
-        assert(hasEntity(f3, "PESSOA", "Ana"), "Falhou em detectar 'Ana' em frase natural");
-
-        const f4 = Detector.detect("Carlos Rocha enviou o relatório.");
-        assert(hasEntity(f4, "PESSOA", "Carlos Rocha"), "Falhou em detectar nome composto 'Carlos Rocha'");
+        assert(hasEntity(Detector.detect("Conversei com Maria ontem."), "PESSOA", "Maria"), "Falhou em detectar 'Maria' em frase natural");
+        assert(hasEntity(Detector.detect("O responsável foi João."), "PESSOA", "João"), "Falhou em detectar 'João' em frase natural");
+        assert(hasEntity(Detector.detect("Encaminhar para o departamento de Ana."), "PESSOA", "Ana"), "Falhou em detectar 'Ana' em frase natural");
+        assert(hasEntity(Detector.detect("Carlos Rocha enviou o relatório."), "PESSOA", "Carlos Rocha"), "Falhou em detectar nome composto 'Carlos Rocha'");
+      }
+    },
+    {
+      name: "Nome em caixa baixa após gatilho forte é detectado; sem gatilho não é marcado",
+      run: () => {
+        assert(hasEntity(Detector.detect("conversei com maria ontem"), "PESSOA", "maria"), "Nome em caixa baixa não detectado");
+        const semGatilho = Detector.detect("segundo relatos, maria saiu cedo");
+        assert(!hasEntity(semGatilho, "PESSOA"), "Nome em caixa baixa sem gatilho foi marcado");
+        const composto = Detector.detect("falei com maria souza agora");
+        assert(hasEntity(composto, "PESSOA", "maria souza"), "Nome composto em caixa baixa não detectado");
       }
     },
     {
@@ -183,30 +269,24 @@
     {
       name: "Variações de identificação pessoal (titular, me chamo, se chama, será o)",
       run: () => {
-        const f1 = Detector.detect("O titular da conta é a Ana.");
-        assert(hasEntity(f1, "PESSOA", "Ana"), "Falhou em detectar 'Ana' em 'O titular da conta é a Ana'");
+        assert(hasEntity(Detector.detect("O titular da conta é a Ana."), "PESSOA", "Ana"), "Falhou em detectar 'Ana' em 'O titular da conta é a Ana'");
         const f2 = Detector.detect("Me chamo Pedro e ele se chama Lucas.");
         assert(hasEntity(f2, "PESSOA", "Pedro"), "Falhou em detectar 'Pedro'");
         assert(hasEntity(f2, "PESSOA", "Lucas"), "Falhou em detectar 'Lucas'");
-        const f3 = Detector.detect("O responsável será o Bruno.");
-        assert(hasEntity(f3, "PESSOA", "Bruno"), "Falhou em detectar 'Bruno'");
+        assert(hasEntity(Detector.detect("O responsável será o Bruno."), "PESSOA", "Bruno"), "Falhou em detectar 'Bruno'");
       }
     },
     {
       name: "Falsos positivos de nomes: meses, países, sistemas, empresas e cidades homônimas preservados",
       run: () => {
-        const f1 = Detector.detect("Reunião marcada para Janeiro no Brasil pelo Sistema Interno.");
-        assert(!hasEntity(f1, "PESSOA"), "Falso positivo de PESSOA em Janeiro/Brasil/Sistema Interno");
-        const f2 = Detector.detect("O nome do sistema é Portal e o nome do projeto é Atlas.");
-        assert(!hasEntity(f2, "PESSOA"), "Falso positivo de PESSOA em Portal/Atlas");
-        const f3 = Detector.detect("Moro em Vitória e trabalho na empresa Clara.");
-        assert(!hasEntity(f3, "PESSOA"), "Falso positivo de PESSOA em cidade Vitória ou empresa Clara");
-        const f4 = Detector.detect("Meu nome é importante para o cadastro.");
-        assert(!hasEntity(f4, "PESSOA"), "Falso positivo de PESSOA em palavra comum 'importante'");
+        assert(!hasEntity(Detector.detect("Reunião marcada para Janeiro no Brasil pelo Sistema Interno."), "PESSOA"), "Falso positivo de PESSOA em Janeiro/Brasil/Sistema Interno");
+        assert(!hasEntity(Detector.detect("O nome do sistema é Portal e o nome do projeto é Atlas."), "PESSOA"), "Falso positivo de PESSOA em Portal/Atlas");
+        assert(!hasEntity(Detector.detect("Moro em Vitória e trabalho na empresa Clara."), "PESSOA"), "Falso positivo de PESSOA em cidade Vitória ou empresa Clara");
+        assert(!hasEntity(Detector.detect("Meu nome é importante para o cadastro."), "PESSOA"), "Falso positivo de PESSOA em palavra comum 'importante'");
       }
     },
     {
-      name: "Limitação conhecida (falso negativo): nome incomum fora do léxico gera aviso no RiskAnalyzer e guaranteesZeroPII=false",
+      name: "Limitação conhecida (falso negativo): nome incomum gera aviso e guaranteesZeroPII=false",
       run: () => {
         const txt = "Conversei com Xyzqwert ontem.";
         const f = Detector.detect(txt);
@@ -216,43 +296,99 @@
       }
     },
 
-    // 13. Termos personalizados
+    // ==================== TERMOS PERSONALIZADOS E SOBREPOSIÇÃO ====================
     {
       name: "Termos personalizados detectados sem sensibilidade a maiúsculas",
       run: () => {
-        const f = Detector.detect("O projeto Projetox da EmpresaY está confidencial.", {
-          customTerms: "ProjetoX, EmpresaY"
-        });
+        const f = Detector.detect("O projeto Projetox da EmpresaY está confidencial.", { customTerms: "ProjetoX, EmpresaY" });
         assert(hasEntity(f, "CUSTOM", "Projetox"), "Termo customizado ProjetoX não detectado");
         assert(hasEntity(f, "CUSTOM", "EmpresaY"), "Termo customizado EmpresaY não detectado");
       }
     },
-
-    // 14. Sobreposição entre entidades
+    {
+      name: "Termo personalizado com metacaracteres de regex é tratado como texto literal",
+      run: () => {
+        const f = Detector.detect("valor a+b e a.b aqui", { customTerms: "a+b" });
+        assert(hasEntity(f, "CUSTOM", "a+b"), "Termo 'a+b' não detectado literalmente");
+        assert(!hasEntity(Detector.detect("valor axb aqui", { customTerms: "a+b" }), "CUSTOM"), "Metacaractere '+' interpretado como regex");
+      }
+    },
+    {
+      name: "Termo personalizado curto (<2 caracteres) é ignorado",
+      run: () => {
+        assert(!hasEntity(Detector.detect("x marca x", { customTerms: "x" }), "CUSTOM"), "Termo curto foi aplicado");
+      }
+    },
     {
       name: "Sobreposição entre entidades resolvida sem corromper índices",
       run: () => {
         const txt = "E-mail corporativo: maria.souza@empresa.com.br";
         const f = Detector.detect(txt, { customTerms: "maria.souza" });
-        // Verifica ausência de sobreposição entre entidades aceitas
         for (let i = 1; i < f.length; i++) {
           assert(f[i].start >= f[i - 1].end, "Entidades sobrepostas retornadas pelo Detector");
         }
       }
     },
+    {
+      name: "Anonimizador aceita findings desordenados/sobrepostos sem corromper o texto",
+      run: async () => {
+        const findings = [
+          { entity: "X", start: 3, end: 5, value: "de", score: 0.9 },
+          { entity: "X", start: 1, end: 3, value: "bc", score: 0.9 },
+          { entity: "X", start: 0, end: 2, value: "ab", score: 0.9 }
+        ];
+        const res = await Anonymizer.anonymize("abcdef", findings, { mode: "tag" });
+        assert(res.text === "<X>c<X>f", "Substituição defensiva falhou: " + res.text);
+        assert(res.findings.length === 2, "Sobreposição não foi descartada: " + res.findings.length);
+      }
+    },
 
-    // 15. Reversão de dados (opt-in obrigatório + limpeza)
+    // ==================== MODOS DE ANONIMIZAÇÃO ====================
+    {
+      name: "Modo tag substitui por tipo preservando a estrutura do texto",
+      run: async () => {
+        const txt = "Início [CPF: 529.982.247-25] meio (tel: (11) 98765-4321) fim.";
+        const res = await Anonymizer.anonymize(txt, Detector.detect(txt), { mode: "tag" });
+        assert(res.text === "Início [CPF: <CPF>] meio (tel: <TELEFONE>) fim.", "Texto ao redor corrompido: " + res.text);
+      }
+    },
+    {
+      name: "Modo redact substitui tudo por [REMOVIDO]",
+      run: async () => {
+        const txt = "CPF 529.982.247-25 e maria@empresa.com";
+        const res = await Anonymizer.anonymize(txt, Detector.detect(txt), { mode: "redact" });
+        assert(res.text === "CPF [REMOVIDO] e [REMOVIDO]", "Saída de redact inesperada: " + res.text);
+      }
+    },
+    {
+      name: "Modo mask preserva finais/domínio, sinaliza risco e passa na validação",
+      run: async () => {
+        assert(Anonymizer.maskValue("CPF", "529.982.247-25") === "***.***.***-25", "Máscara de CPF inesperada");
+        assert(Anonymizer.maskValue("EMAIL", "maria@empresa.com.br") === "m***@empresa.com.br", "Máscara de e-mail inesperada");
+        assert(Anonymizer.maskValue("EMAIL", "maria [arroba] empresa.com.br") === "***@empresa.com.br", "Máscara de e-mail ofuscado inesperada");
+        const res = await pipeline("CPF 529.982.247-25 e maria@empresa.com.br", { mode: "mask" });
+        assert(res.anon.text.includes("***.***.***-25"), "Máscara de CPF não aplicada");
+        assert(res.validation.approved === true, "Validação bloqueou mask mode: " + motivoBloqueio(res.validation));
+        assert(res.risk.warnings.some(w => w.code === "PARTIAL_MASKING_RESIDUAL"), "Faltou aviso de mascaramento parcial");
+      }
+    },
+    {
+      name: "Modo tag_num mantém numeração estável para valores repetidos",
+      run: async () => {
+        const txt = "CPF 529.982.247-25 repetido 529.982.247-25 e 111.444.777-35";
+        const res = await Anonymizer.anonymize(txt, Detector.detect(txt), { mode: "tag_num" });
+        assert(res.text === "CPF <CPF_1> repetido <CPF_1> e <CPF_2>", "Numeração inesperada: " + res.text);
+        assert(res.reversalMap === null, "Mapa criado sem autorização explícita");
+      }
+    },
     {
       name: "Reversão desabilitada por padrão e funcional apenas com autorização explícita",
       run: async () => {
         const txt = "CPF 529.982.247-25 e e-mail maria@empresa.com";
         const det = Detector.detect(txt);
-
-        // Sem allowReversal -> mapa deve ser null
         const resNoRev = await Anonymizer.anonymize(txt, det, { mode: "tag_num" });
         assert(resNoRev.reversalMap === null && resNoRev.reversalEnabled === false, "Mapa criado sem autorização explícita");
 
-        // Com allowReversal -> mapa criado, mas revert() exige explicitUserConsent
         const resRev = await Anonymizer.anonymize(txt, det, { mode: "tag_num", allowReversal: true });
         assert(resRev.reversalMap instanceof Map && resRev.reversalMap.size === 2, "Mapa não criado quando autorizado");
 
@@ -263,29 +399,22 @@
           blockedConsent = true;
         }
         assert(blockedConsent, "revert() executou sem explicitUserConsent");
-
-        const reverted = Anonymizer.revert(resRev.text, resRev.reversalMap, { explicitUserConsent: true });
-        assert(reverted === txt, "Texto revertido difere do original");
+        assert(Anonymizer.revert(resRev.text, resRev.reversalMap, { explicitUserConsent: true }) === txt, "Texto revertido difere do original");
 
         Anonymizer.clearReversalMap(resRev.reversalMap);
         assert(resRev.reversalMap.size === 0, "clearReversalMap() não limpou o mapa");
+
+        let emptyMapBlocked = false;
+        try {
+          Anonymizer.revert("<CPF_1>", new Map(), { explicitUserConsent: true });
+        } catch (_) {
+          emptyMapBlocked = true;
+        }
+        assert(emptyMapBlocked, "revert() aceitou mapa vazio");
       }
     },
-
-    // 16. Integridade do texto após anonimização
     {
-      name: "Integridade estrutural do texto preservada após anonimização",
-      run: async () => {
-        const txt = "Início [CPF: 529.982.247-25] meio (tel: (11) 98765-4321) fim.";
-        const det = Detector.detect(txt);
-        const res = await Anonymizer.anonymize(txt, det, { mode: "tag" });
-        assert(res.text === "Início [CPF: <CPF>] meio (tel: <TELEFONE>) fim.", "Texto ao redor corrompido: " + res.text);
-      }
-    },
-
-    // 17. HMAC-SHA-256 completo e falha criptográfica (fail-closed)
-    {
-      name: "HMAC-SHA-256 completo (64 hex), determinístico na sessão e diferente após limpar chave",
+      name: "HMAC-SHA-256 completo (64 hex), determinístico na sessão e rotativo após limpar chave",
       run: async () => {
         Crypto.clearSessionKey();
         const txt = "CPF 529.982.247-25 repetido 529.982.247-25";
@@ -295,7 +424,6 @@
         assert(matches1.length === 2, "HMAC não produziu 64 chars hex completos");
         assert(matches1[0] === matches1[1], "HMAC não foi determinístico dentro da mesma sessão");
 
-        // Nova sessão -> chave nova -> digest diferente
         Crypto.clearSessionKey();
         const res2 = await Anonymizer.anonymize(txt, det, { mode: "hmac" });
         const matches2 = res2.text.match(/<CPF:[0-9a-f]{64}>/g) || [];
@@ -303,7 +431,28 @@
       }
     },
     {
-      name: "Falha criptográfica (Web Crypto indisponível) deve interromper sem fallback fraco e bloquear saída",
+      name: "HMAC permanece determinístico quando um provedor criptográfico explícito é usado",
+      run: async () => {
+        Crypto.clearSessionKey();
+        const txt = "CPF 529.982.247-25";
+        const det = Detector.detect(txt);
+        const a = await Anonymizer.anonymize(txt, det, { mode: "hmac", cryptoProvider: root.crypto });
+        const b = await Anonymizer.anonymize(txt, det, { mode: "hmac", cryptoProvider: root.crypto });
+        assert(a.text === b.text, "HMAC com provedor explícito não foi determinístico");
+      }
+    },
+    {
+      name: "HMAC separa domínio por tipo de entidade (mesmo valor, digests diferentes)",
+      run: async () => {
+        Crypto.clearSessionKey();
+        const a = await Crypto.hmacSha256Hex("CPF", "52998224725", { cryptoProvider: root.crypto });
+        const b = await Crypto.hmacSha256Hex("TELEFONE", "52998224725", { cryptoProvider: root.crypto });
+        assert(/^[0-9a-f]{64}$/.test(a) && /^[0-9a-f]{64}$/.test(b), "Digest não tem 64 hex");
+        assert(a !== b, "Digest não variou entre tipos de entidade");
+      }
+    },
+    {
+      name: "Falha criptográfica (Web Crypto indisponível) interrompe sem fallback e bloqueia a saída",
       run: async () => {
         const txt = "CPF 529.982.247-25";
         const det = Detector.detect(txt);
@@ -326,28 +475,169 @@
         assert(val.approved === false && val.status === "BLOQUEADO", "Validador não bloqueou em falha criptográfica");
       }
     },
-
-    // 18. Validador de Saída (fail-closed contra vazamentos residuais)
     {
-      name: "Validador de Saída bloqueia vazamento residual e nunca declara guaranteesZeroPII=true",
+      name: "Entradas inválidas são rejeitadas com erro de tipo",
+      run: async () => {
+        let detectorThrew = false;
+        try { Detector.detect(null); } catch (err) { detectorThrew = err instanceof TypeError; }
+        assert(detectorThrew, "Detector aceitou entrada não-string");
+
+        let anonThrew = false;
+        try { await Anonymizer.anonymize(123, []); } catch (err) { anonThrew = err instanceof TypeError; }
+        assert(anonThrew, "Anonimizador aceitou texto não-string");
+      }
+    },
+    {
+      name: "Texto vazio não gera detecções nem corrompe a saída",
+      run: async () => {
+        assert(Detector.detect("").length === 0, "Texto vazio gerou detecção");
+        const res = await Anonymizer.anonymize("", [], { mode: "tag" });
+        assert(res.text === "", "Texto vazio foi alterado");
+      }
+    },
+
+    // ==================== VALIDADOR / RISCO / FAIL-CLOSED ====================
+    {
+      name: "Pipeline limpo é aprovado com ressalva e nunca declara guaranteesZeroPII=true",
+      run: async () => {
+        const res = await pipeline("CPF 529.982.247-25");
+        assert(res.validation.approved === true && res.validation.status === "LIBERADO_COM_RESSALVA", "Pipeline limpo não aprovado: " + motivoBloqueio(res.validation));
+        assert(res.validation.guaranteesZeroPII === false, "Validador declarou garantia de 0% PII");
+      }
+    },
+    {
+      name: "Palavra-chave 'senha' com valor anonimizado não bloqueia a saída (contexto resolvido)",
+      run: async () => {
+        const res = await pipeline("senha=MinhaSenhaSegura1");
+        assert(res.findings.some(f => f.entity === "CREDENCIAL"), "Senha não detectada");
+        assert(res.validation.approved === true, "Saída corretamente anonimizada foi bloqueada: " + motivoBloqueio(res.validation));
+      }
+    },
+    {
+      name: "Contexto sensível não anonimizável ('salário') mantém bloqueio fail-closed",
+      run: async () => {
+        const txt = "O salário do cargo é confidencial.";
+        const res = await pipeline(txt);
+        assert(res.risk.level === "ALTO", "Risco deveria ser ALTO para contexto sensível isolado");
+        assert(res.validation.approved === false, "Saída foi liberada apesar de contexto sensível não resolvido");
+        assert(res.validation.reasons.some(r => r.code === "UNRESOLVED_RISK_SUSPECT"), "Motivo de bloqueio ausente");
+      }
+    },
+    {
+      name: "Validador bloqueia token vazado mesmo sem findings declarados",
       run: () => {
-        // Caso A: vazamento de token mesmo se saída alegasse estar limpa
-        const valLeak = OutputValidator.validateOutput({
+        const val = OutputValidator.validateOutput({
           originalText: "Token sk-live1234567890abcdef",
           outputText: "Token sk-live1234567890abcdef",
           findings: [],
           mode: "tag"
         });
-        assert(valLeak.approved === false && valLeak.status === "BLOQUEADO", "Validador não bloqueou token vazado na saída");
-
-        // Caso B: saída limpa aprovada com ressalva (guaranteesZeroPII sempre false)
-        const valOk = OutputValidator.validateOutput({
-          originalText: "CPF 529.982.247-25",
-          outputText: "CPF <CPF>",
-          findings: Detector.detect("CPF 529.982.247-25"),
+        assert(val.approved === false && val.status === "BLOQUEADO", "Validador não bloqueou token vazado");
+        assert(val.reasons.some(r => r.code === "LEAK_TOKEN"), "Motivo LEAK_TOKEN ausente");
+      }
+    },
+    {
+      name: "Validador bloqueia documentos formatados inválidos remanescentes",
+      run: () => {
+        const val = OutputValidator.validateOutput({
+          originalText: "CPF 123.456.789-00",
+          outputText: "CPF 123.456.789-00",
+          findings: [],
           mode: "tag"
         });
-        assert(valOk.approved === true && valOk.guaranteesZeroPII === false, "Validador deveria aprovar com guaranteesZeroPII=false");
+        assert(val.approved === false && val.reasons.some(r => r.code === "LEAK_FORMATTED_DOC"), "Documento formatado inválido não bloqueou a saída");
+      }
+    },
+    {
+      name: "Validador bloqueia e-mail, telefone, CEP e IP residuais (checagens independentes)",
+      run: () => {
+        const casos = [
+          ["contato maria@empresa.com", "LEAK_EMAIL"],
+          ["ligar (11) 98765-4321", "LEAK_PHONE_FORMATTED"],
+          ["CEP 01310-100", "LEAK_CEP"],
+          ["origem 192.168.0.10", "LEAK_IP"],
+          ["contato maria [arroba] empresa.com", "LEAK_EMAIL_OFUSCADO"]
+        ];
+        for (const [txt, code] of casos) {
+          const val = OutputValidator.validateOutput({ originalText: txt, outputText: txt, findings: [], mode: "tag" });
+          assert(val.approved === false, "Saída não bloqueada para: " + txt);
+          assert(val.reasons.some(r => r.code === code), "Motivo " + code + " ausente para: " + txt);
+        }
+      }
+    },
+    {
+      name: "Token com caractere invisível na saída é bloqueado pela revarredura normalizada",
+      run: () => {
+        const txt = "Token sk-\u200Blive1234567890abcdef";
+        const val = OutputValidator.validateOutput({ originalText: txt, outputText: txt, findings: [], mode: "tag" });
+        assert(val.approved === false, "Token com caractere invisível não bloqueou a saída");
+      }
+    },
+    {
+      name: "Saída idêntica ao original com findings é bloqueada",
+      run: () => {
+        const txt = "CPF 529.982.247-25";
+        const val = OutputValidator.validateOutput({
+          originalText: txt,
+          outputText: txt,
+          findings: Detector.detect(txt),
+          mode: "tag"
+        });
+        assert(val.approved === false && val.reasons.some(r => r.code === "UNCHANGED_ORIGINAL_TEXT"), "Saída inalterada não foi bloqueada");
+      }
+    },
+    {
+      name: "Valor sensível que é substring de palavra comum não gera falso bloqueio",
+      run: () => {
+        const findings = [{ entity: "PESSOA", start: 0, end: 3, value: "Ana", score: 0.9, source: "teste", replacement: "<PESSOA>" }];
+        const val = OutputValidator.validateOutput({
+          originalText: "Ana Análise",
+          outputText: "<PESSOA> Análise",
+          findings,
+          mode: "tag"
+        });
+        assert(val.approved === true, "Falso bloqueio por substring: " + motivoBloqueio(val));
+      }
+    },
+    {
+      name: "Erro de pipeline bloqueia com mensagem genérica sem vazar dado sensível",
+      run: () => {
+        const val = OutputValidator.validateOutput({
+          originalText: "CPF 529.982.247-25",
+          outputText: null,
+          findings: [],
+          mode: "tag",
+          pipelineError: { code: "PROCESSING_ERROR", message: "Falha interna" }
+        });
+        assert(val.approved === false, "Falha de pipeline não bloqueou");
+        assert(val.reasons.every(r => !r.message.includes("529.982.247-25")), "Mensagem de bloqueio vazou dado sensível");
+      }
+    },
+    {
+      name: "Nenhuma detecção nunca é tratada como prova de segurança",
+      run: () => {
+        const txt = "Texto absolutamente comum sobre o clima.";
+        const f = Detector.detect(txt);
+        assert(f.length === 0, "Texto comum gerou detecção inesperada");
+        const risk = RiskAnalyzer.analyzeRisk(txt, f);
+        assert(risk.level === "BAIXO", "Risco deveria ser BAIXO sem suspeitas");
+        assert(risk.warnings.some(w => w.code === "NO_DETECTIONS_NOT_PROOF"), "Faltou aviso de ausência de detecções");
+        assert(risk.guaranteesZeroPII === false, "RiskAnalyzer garantiu 0% PII");
+      }
+    },
+    {
+      name: "Entrada grande mantém detecção consistente e tempo linear aceitável",
+      run: () => {
+        let big = "";
+        for (let i = 0; i < 300; i++) {
+          big += "Linha " + i + ": CPF 529.982.247-25 e maria" + i + "@empresa.com\n";
+        }
+        const t0 = performance.now();
+        const f = Detector.detect(big);
+        const ms = performance.now() - t0;
+        assert(f.filter(x => x.entity === "CPF").length === 300, "CPFs em entrada grande não detectados integralmente");
+        assert(f.filter(x => x.entity === "EMAIL").length === 300, "E-mails em entrada grande não detectados integralmente");
+        assert(ms < 15000, "Detecção lenta demais: " + ms.toFixed(0) + " ms");
       }
     }
   ];

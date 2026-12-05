@@ -24,6 +24,9 @@
 
   let sessionKey = null;
   let sessionKeyCryptoRef = null;
+  // Chaves por provedor explícito (usado em testes/integrações). Também ficam em memória,
+  // nunca exportáveis, e garantem determinismo dentro da mesma sessão.
+  let chavesPorProvedor = new WeakMap();
 
   function resolveSubtle(cryptoOverride) {
     const cryptoObj = cryptoOverride !== undefined ? cryptoOverride : root.crypto;
@@ -38,8 +41,15 @@
 
   async function ensureSessionKey(cryptoOverride) {
     const subtle = resolveSubtle(cryptoOverride);
-    if (sessionKey && sessionKeyCryptoRef === subtle) {
-      return { subtle, key: sessionKey };
+    if (cryptoOverride === undefined) {
+      if (sessionKey && sessionKeyCryptoRef === subtle) {
+        return { subtle, key: sessionKey };
+      }
+    } else {
+      const chaveExistente = chavesPorProvedor.get(subtle);
+      if (chaveExistente) {
+        return { subtle, key: chaveExistente };
+      }
     }
     try {
       const key = await subtle.generateKey(
@@ -50,6 +60,8 @@
       if (cryptoOverride === undefined) {
         sessionKey = key;
         sessionKeyCryptoRef = subtle;
+      } else {
+        chavesPorProvedor.set(subtle, key);
       }
       return { subtle, key };
     } catch (_) {
@@ -63,6 +75,7 @@
   function clearSessionKey() {
     sessionKey = null;
     sessionKeyCryptoRef = null;
+    chavesPorProvedor = new WeakMap();
   }
 
   async function hmacSha256Hex(entityType, value, options = {}) {

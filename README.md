@@ -13,20 +13,45 @@ Mecanismo web **100% JavaScript puro e offline** de detecção, transformação 
 ├── index.html                      # Interface web (Modo Claro/Escuro e bloqueio fail-closed)
 ├── js/
 │   ├── crypto.js                   # HMAC-SHA-256 completo (Web Crypto API, chave volátil por sessão, fail-closed)
-│   ├── detector.js                 # Componente 1: Detector (CPF, CNPJ, Luhn, PT-BR, credenciais, gancho NER)
+│   ├── detector.js                 # Componente 1: Detector (CPF, CNPJ, Luhn, PT-BR, endereço, processo, credenciais, gancho NER)
 │   ├── risk-analyzer.js            # Componente 2: Analisador de Risco (confiança e suspeitas não classificadas)
 │   ├── anonymizer.js               # Componente 3: Anonimizador (Anonimização, Mascaramento e Pseudonimização)
 │   ├── output-validator.js         # Componente 4: Validador de Saída (revarredura independente e fail-closed)
 │   └── app.js                      # Controlador de interface
 ├── tests/
-│   ├── suite.js                    # Suíte com 25 testes automatizados (positivos, negativos e fail-closed)
+│   ├── suite.js                    # Suíte com 54 testes (positivos, negativos, adversariais e fail-closed)
 │   ├── tests.html                  # Runner visual direto no navegador
-│   └── run_tests.py                # Runner CLI usando Edge headless + servidor local
+│   └── run_tests.py                # Runner CLI (Edge/Chrome/Chromium headless + servidor local)
 ├── docs/
-│   └── SEGURANCA-E-LIMITACOES.md   # Limitações conhecidas, riscos da reversão e riscos residuais
+│   ├── SEGURANCA-E-LIMITACOES.md   # Limitações conhecidas, riscos da reversão e riscos residuais
+│   └── REVISAO-TECNICA.md          # Revisão técnica: achados, correções aplicadas e riscos residuais
 ├── .gitignore
 └── LICENSE                         # Licença MIT
 ```
+
+## Entidades detectadas
+
+| Entidade | Exemplos / validação |
+| :--- | :--- |
+| `CPF` | Formato com máscara, com espaços, numérico, largura total e com caracteres invisíveis. **Checksum obrigatório.** |
+| `CNPJ` | Formatado, com espaços e numérico. **Checksum obrigatório.** |
+| `CARTAO` | 13–19 dígitos com separadores opcionais. **Luhn obrigatório.** |
+| `DOCUMENTO` | RG, CNH, PIS/PASEP/NIT, passaporte, **matrícula**, registro, inscrição, OAB, CRM, CREA (exige rótulo de contexto). |
+| `PROCESSO` | Número único CNJ (`NNNNNNN-DD.AAAA.J.TR.OOOO`) com ano, segmento e tribunal validados. |
+| `ENDERECO` | Logradouro + restante da linha contendo número; consome a frase até o ponto final. |
+| `CEP` | `NNNNN-NNN`. |
+| `EMAIL` | Formato padrão e forma ofuscada (`maria [arroba] empresa.com`). |
+| `TELEFONE` | BR com máscara, com `+55`, celular sem máscara (DDD válido + nono dígito `9`) e internacional. |
+| `PESSOA` | Léxico curado PT-BR + gatilhos contextuais; nomes em caixa baixa apenas após gatilho forte e com confiança menor. |
+| `IP` | IPv4 e IPv6 válidos. |
+| `PLACA` | Mercosul (`ABC1D23`) e antiga (`XYZ-9876`). |
+| `CREDENCIAL` | Tokens (`sk-`, `ghp_`, AWS, Google, JWT), Bearer, senha/API key inline e **chave privada PEM**. |
+| `DATA_NASC` | Data válida apenas com contexto de nascimento. |
+| `CUSTOM` | Termos definidos pelo usuário (tratados como texto literal). |
+
+### Normalização defensiva
+
+Antes da detecção, o texto passa por uma visão normalizada que remove caracteres invisíveis (zero-width, soft hyphen, BOM), converte homóglifos numéricos (largura total e arábico-índico) e aplica NFKC — **preservando o mapeamento para os índices do texto original**. Assim, tentativas simples de evasão continuam sendo detectadas e a substituição ocorre nas posições corretas.
 
 ## Modos suportados
 
@@ -45,17 +70,25 @@ Mecanismo web **100% JavaScript puro e offline** de detecção, transformação 
    ```
 2. Abra [`index.html`](index.html) diretamente no navegador (Edge ou Chrome) — funciona offline, sem dependências externas.
    - *Nota sobre Web Crypto:* o modo `HMAC-SHA-256` requer `window.crypto.subtle`, que em alguns navegadores exige contexto seguro (`https://` ou `http://localhost`). Caso indisponível, a operação falha de forma segura (**fail-closed**).
-3. Cole o texto ou carregue um arquivo (`.txt`, `.csv`, `.json`, `.log`, `.md`).
+3. Cole o texto ou carregue um arquivo (`.txt`, `.csv`, `.json`, `.log`, `.md`) de até **5 MB**.
 4. Revise a **Análise de Risco** e a **Saída validada** antes de copiar ou baixar.
+
+## Segurança do navegador
+
+- A página declara uma **Content Security Policy** restritiva via `<meta>`: `default-src 'none'`, apenas scripts/estilos locais, `connect-src 'none'` (nenhuma requisição de rede), `object-src 'none'` e `form-action 'none'`.
+- `referrer` é fixado em `no-referrer`.
+- Nenhuma dependência externa (CDN, fonte, analytics) é carregada; a aplicação funciona por `file://` ou servidor local.
+- O campo de arquivo é limitado a 5 MB e erros de leitura são tratados sem processar conteúdo parcial.
 
 ## Testes automatizados
 
 - **No navegador:** abra [`tests/tests.html`](tests/tests.html).
-- **Via terminal (Windows + Python 3 + Microsoft Edge):**
+- **Via terminal (Windows, Linux ou macOS):**
   ```bash
   python tests/run_tests.py
   ```
-- **Nota:** aprovação de 100% dos testes (`25/25`) valida os cenários cobertos pela suíte, mas **não prova** detecção universal de todos os dados pessoais em texto livre.
+  O runner localiza automaticamente Edge, Chrome ou Chromium (use `ANON_BROWSER` para indicar um executável específico), sobe um servidor HTTP local e escolhe uma porta CDP livre.
+- **Nota:** aprovação de 100% dos testes (`54/54`) valida apenas os cenários cobertos pela suíte (incluindo casos adversariais de evasão) e **não prova** detecção universal de todos os dados pessoais em texto livre.
 
 ## Contribuição
 
