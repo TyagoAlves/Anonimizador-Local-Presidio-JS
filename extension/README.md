@@ -116,7 +116,10 @@ node --check extension/content/content.js
 ```
 
 Os adaptadores são testados com fixtures locais; o CI não acessa os sites
-reais. Mudanças de layout nos serviços podem exigir atualização dos seletores.
+reais. O runner de páginas carrega a extensão descompactada e, por isso, usa
+Chrome for Testing no CI: o Chrome estável ignora `--load-extension` desde a
+versão 137. Mudanças de layout nos serviços podem exigir atualização dos
+seletores.
 
 ## Solução de problemas
 

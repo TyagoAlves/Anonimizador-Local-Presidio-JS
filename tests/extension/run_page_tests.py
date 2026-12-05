@@ -36,10 +36,12 @@ def extension_id(data: bytes) -> str:
 
 def candidate_ids() -> list[str]:
     path = str(EXT_DIR.resolve())
+    real = os.path.realpath(path)
     candidates = [
         extension_id(path.encode("utf-16-le")),
         extension_id(path.encode("utf-8")),
         extension_id(path.replace("\\", "/").encode("utf-8")),
+        extension_id(real.encode("utf-8")),
     ]
     seen: list[str] = []
     for item in candidates:
@@ -161,6 +163,10 @@ def main() -> int:
 
         if not ext_id:
             print("ERRO: nao foi possivel determinar o ID/carregar a extensao descompactada.")
+            print(f"  caminho: {EXT_DIR.resolve()}")
+            print(f"  ids testados: {', '.join(candidate_ids())}")
+            print(f"  alvos CDP: {[(t.get('type'), t.get('url')) for t in base.get_json(cdp_port, '/json/list')]}")
+            print("  dica: o Chrome estavel ignora --load-extension desde a versao 137; use Chrome for Testing.")
             return 2
 
         def open_page(name: str) -> None:

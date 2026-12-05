@@ -255,7 +255,10 @@ Contrato comum:
 | `python tools/make_extension_icons.py --check` | ícones reproduzíveis |
 | `node --check` | sintaxe de todo JavaScript da extensão |
 
-O CI executa todos esses passos em Ubuntu com Chrome headless.
+O CI executa todos esses passos em Ubuntu com Chrome headless. Os testes de
+páginas usam o Chrome for Testing, porque o Chrome estável ignora
+`--load-extension` desde a versão 137; os demais testes usam o Chrome instalado
+no sistema.
 
 ## Limitações conhecidas
 

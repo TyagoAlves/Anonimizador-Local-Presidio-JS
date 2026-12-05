@@ -46,9 +46,29 @@ jobs:
       - name: Instalar Chrome
         run: |
           sudo apt-get update
-          sudo apt-get install -y wget
+          sudo apt-get install -y wget unzip
           wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
           sudo apt-get install -y /tmp/chrome.deb
+
+      - name: Instalar Chrome for Testing (carrega extensao descompactada)
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+          from pathlib import Path
+
+          index = json.load(urllib.request.urlopen(
+              "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
+          ))
+          downloads = index["channels"]["Stable"]["downloads"]["chrome"]
+          url = next(item["url"] for item in downloads if item["platform"] == "linux64")
+          target = Path("/tmp/chrome-for-testing.zip")
+          target.write_bytes(urllib.request.urlopen(url).read())
+          print(url)
+          PY
+          rm -rf "$HOME/chrome-for-testing"
+          unzip -q -o /tmp/chrome-for-testing.zip -d "$HOME/chrome-for-testing"
+          "$HOME/chrome-for-testing/chrome-linux64/chrome" --version
 
       - name: Executar suíte (64 cenários)
         env:
@@ -64,6 +84,6 @@ jobs:
 
       - name: Executar testes de páginas reais da extensão (9 cenários)
         env:
-          ANON_BROWSER: /usr/bin/google-chrome
           ANON_NO_SANDBOX: "1"
-        run: python tests/extension/run_page_tests.py
+        run: |
+          ANON_BROWSER="$HOME/chrome-for-testing/chrome-linux64/chrome" python tests/extension/run_page_tests.py
