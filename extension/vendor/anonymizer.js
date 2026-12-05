@@ -163,9 +163,14 @@
       throw new Error("Nenhum mapa de reversão ativo nesta sessão.");
     }
     let out = String(anonymizedText || "");
-    reversalMap.forEach((orig, token) => {
-      out = out.split(token).join(orig);
-    });
+    // Substitui tokens do maior para o menor. A correspondência é exata, então
+    // <CPF_1> não corrompe <CPF_10> quando ambos existem no mapa.
+    const tokens = Array.from(reversalMap.keys())
+      .map((token) => String(token))
+      .sort((a, b) => b.length - a.length);
+    for (const token of tokens) {
+      out = out.split(token).join(reversalMap.get(token));
+    }
     return out;
   }
 

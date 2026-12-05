@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anonimizador Local</title>
+  <link rel="stylesheet" href="../shared/theme.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup app">
+    <header class="popup-head">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">AL</span>
+        <div class="brand-text">
+          <h1>Anonimizador Local</h1>
+          <p>Proteção de prompt offline</p>
+        </div>
+      </div>
+      <span class="version" id="version">v—</span>
+    </header>
+
+    <section class="card status-card" aria-live="polite">
+      <div class="status-top">
+        <span class="badge" id="site-badge"><span class="dot"></span><span id="site-label">Verificando…</span></span>
+        <span class="badge" id="state-badge">—</span>
+      </div>
+      <p class="status-detail" id="status-detail">Conectando ao painel da aba atual…</p>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <div class="row-label">
+          <strong>Proteção</strong>
+          <span>Interceptar o envio quando ativa</span>
+        </div>
+        <label class="switch" title="Ativar ou desativar a proteção">
+          <input id="enabled" type="checkbox" aria-label="Proteção ativa">
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+        </label>
+      </div>
+
+      <label class="field" for="mode">
+        <span class="field-label">Modo de transformação</span>
+        <select id="mode" class="select">
+          <option value="tag">Tags por tipo (&lt;CPF&gt;, &lt;EMAIL&gt;)</option>
+          <option value="redact">Redigir ([REMOVIDO])</option>
+          <option value="mask">Mascarar parcialmente</option>
+          <option value="hmac">Pseudonimizar com HMAC</option>
+          <option value="tag_num">Tags numeradas (&lt;CPF_1&gt;)</option>
+        </select>
+      </label>
+
+      <label class="check" id="reversal-row">
+        <input id="allow-reversal" type="checkbox">
+        <span>Permitir reidentificação nesta sessão</span>
+      </label>
+    </section>
+
+    <div class="actions">
+      <button class="btn primary block" id="open-panel" type="button">Abrir painel na página</button>
+      <button class="btn ghost block" id="clear-session" type="button">Limpar sessão desta aba</button>
+    </div>
+
+    <div class="footer">
+      <button class="link" id="open-options" type="button">Configurações avançadas</button>
+      <span class="muted" id="footer-status">Sem rede</span>
+    </div>
+
+    <p class="note">
+      <strong>Privacidade:</strong> o texto do prompt não é armazenado.
+      O mapa de reidentificação fica somente na memória da aba e é descartado
+      ao limpar a sessão ou fechar a página.
+    </p>
+  </main>
+  <script src="../shared/settings.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

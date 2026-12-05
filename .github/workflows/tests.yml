@@ -2,7 +2,7 @@ name: Testes
 
 on:
   push:
-    branches: [main]
+    branches: [main, "extensão"]
   pull_request:
   workflow_dispatch:
 
@@ -31,6 +31,18 @@ jobs:
       - name: Verificar sincronização do núcleo vendorizado
         run: python tools/sync_extension_core.py --check
 
+      - name: Validar manifest, permissões e CSP da extensão
+        run: python tools/validate_extension.py
+
+      - name: Verificar ícones reproduzíveis
+        run: python tools/make_extension_icons.py --check
+
+      - name: Verificar sintaxe do JavaScript da extensão
+        run: |
+          while IFS= read -r -d '' file; do
+            node --check "$file"
+          done < <(find extension -name '*.js' -print0)
+
       - name: Instalar Chrome
         run: |
           sudo apt-get update
@@ -43,3 +55,15 @@ jobs:
           ANON_BROWSER: /usr/bin/google-chrome
           ANON_NO_SANDBOX: "1"
         run: python tests/run_tests.py
+
+      - name: Executar testes da extensão (28 cenários)
+        env:
+          ANON_BROWSER: /usr/bin/google-chrome
+          ANON_NO_SANDBOX: "1"
+        run: python tests/extension/run_adapter_tests.py
+
+      - name: Executar testes de páginas reais da extensão (9 cenários)
+        env:
+          ANON_BROWSER: /usr/bin/google-chrome
+          ANON_NO_SANDBOX: "1"
+        run: python tests/extension/run_page_tests.py

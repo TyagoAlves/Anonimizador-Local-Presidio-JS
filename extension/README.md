@@ -1,56 +1,130 @@
-# Extensão MV3 — Proteção de Prompt
+# Extensão de navegador — Anonimizador Local
 
-Protótipo de segunda interface para o mesmo núcleo do **Anonimizador Local**.
-O painel flutuante permite capturar o texto de um campo da página (ChatGPT,
-Claude ou Gemini), anonimizá-lo localmente e copiar a saída somente depois da
-validação fail-closed.
+Extensão MV3 que reutiliza o mesmo núcleo da aplicação web para proteger
+prompts enviados ao **ChatGPT**, **Claude** e **Gemini**.
 
-## O que a extensão faz
+- 100% local: sem rede, telemetria ou backend.
+- Permissão única: `storage`, usada apenas para preferências.
+- Detecta, anonimiza e valida antes de liberar o envio.
+- Bloqueia o envio quando o validador fail-closed reprova a saída.
+- Só substitui o campo e envia após autorização explícita.
+- Reidentifica a última resposta com mapa volátil, somente no modo de tags
+  numeradas autorizado.
 
-- Injeta um botão **Proteger prompt** nas páginas de ChatGPT, Claude e Gemini.
-- Captura o texto do maior campo de texto visível (ou aceita texto colado).
-- Executa `PresidioLocal.Pipeline.run` — o mesmo pipeline da aplicação web.
-- Mostra nível de risco, entidades encontradas e o banner de validação.
-- Libera a cópia apenas quando o Validador de Saída aprova o resultado.
+Documentação detalhada:
 
-## O que ela deliberadamente NÃO faz
-
-- Não acessa a rede (sem `fetch`, sem telemetria, sem backend).
-- Não usa `chrome.storage`, `localStorage` ou qualquer persistência.
-- Não altera o campo da página hospedeira por manipulação de DOM/React.
-- Não promete reidentificação automática de tokens na resposta da IA.
+- [`../docs/EXTENSION-ARCHITECTURE.md`](../docs/EXTENSION-ARCHITECTURE.md)
+- [`../docs/EXTENSION-SECURITY.md`](../docs/EXTENSION-SECURITY.md)
 
 ## Instalação local (modo desenvolvedor)
 
-1. Rode `python tools/sync_extension_core.py` na raiz do repositório.
-2. Abra `chrome://extensions`, ative o **Modo do desenvolvedor**.
-3. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
-4. Abra ChatGPT, Claude ou Gemini e use o botão flutuante.
+1. Gere ou confirme o núcleo vendorizado:
 
-Não há build step: o manifest carrega os arquivos como estão.
+   ```bash
+   python tools/sync_extension_core.py
+   ```
 
-## Limites de segurança (leia antes de usar)
+2. Abra `chrome://extensions` no Chrome/Edge (ou `edge://extensions`).
+3. Ative **Modo do desenvolvedor**.
+4. Clique em **Carregar sem compactação** e selecione a pasta `extension/`.
+5. Abra ChatGPT, Claude ou Gemini. O botão **Proteção** aparece no canto
+   inferior direito.
 
-- **O Shadow DOM fechado não é uma fronteira de segurança.** Ele isola o CSS e
-  os eventos da interface da extensão, mas o campo de texto pertence à página
-  hospedeira, que pode ler o que o usuário digitar nele. A proteção efetiva é
-  revisar e copiar a saída validada em vez de digitar o dado sensível no site.
-- A extensão não impede que o usuário cole o texto original no serviço de IA.
-- A detecção continua sendo heurística/PT-BR, sem modelo NER: não garante 0% de
-  PII. O próprio painel exibe esse aviso.
-- Sites podem mudar de DOM e quebrar a captura automática; o painel continua
-  utilizável com texto colado.
+Ao atualizar o código, clique em **Recarregar** na página de extensões e
+recarregue a aba do serviço de IA.
 
-## Estrutura
+## Como usar
 
+1. Digite ou cole o prompt no campo do site.
+2. Pressione Enter ou clique no botão de enviar.
+3. O envio é interceptado e o pipeline roda localmente.
+4. Revise risco, entidades e saída validada no painel.
+5. Marque a autorização e escolha **Substituir e enviar** ou **Só substituir**.
+6. Se o envio não iniciar, pressione Enter no campo já substituído.
+
+O botão **Proteção** também permite:
+
+- analisar o prompt atual sem enviar;
+- trocar o modo de transformação;
+- copiar a saída validada;
+- reidentificar a última resposta (modo `tag_num` com reversão autorizada);
+- aplicar termos extras apenas naquela aba;
+- limpar a sessão (mapa, chave HMAC e textos do painel).
+
+## Modos
+
+| Modo | Comportamento |
+|---|---|
+| `tag` | Substitui por tipo: `<CPF>`, `<EMAIL>`. Irreversível. |
+| `redact` | Substitui por `[REMOVIDO]`. Irreversível. |
+| `mask` | Mascaramento parcial; não é anonimização completa. |
+| `hmac` | Pseudônimo HMAC-SHA-256 com chave volátil por sessão. |
+| `tag_num` | Tags numeradas (`<CPF_1>`); permite reidentificação se autorizada. |
+
+A reidentificação só existe em `tag_num` com **Permitir reidentificação nesta
+sessão** marcado. O mapa fica na memória da aba, é descartado ao limpar a sessão
+ou fechar/recarregar a página e nunca é enviado ao site.
+
+## Configurações
+
+O popup controla ativação, modo e abertura do painel. A página de opções
+(`Configurações avançadas`) permite:
+
+- ativar/desativar sites individualmente;
+- escolher entidades detectadas;
+- restaurar os padrões;
+- revisar os limites de privacidade.
+
+Preferências persistidas: `enabled`, `mode`, `allowReversal`, `sites` e
+`entities`. Nada de prompt, resposta, termos extras ou mapa.
+
+## O que a extensão não faz
+
+- Não acessa a rede, não envia telemetria e não usa backend.
+- Não armazena prompt, resposta ou mapa de reversão.
+- Não altera a resposta da IA na página.
+- Não injeta scripts na página hospedeira.
+- Não impede que o site leia o campo antes da substituição.
+- Não garante 0% de PII: a detecção é heurística e exige revisão humana.
+
+O campo pertence ao site. O Shadow DOM fechado isola a interface da extensão,
+mas não é uma fronteira de segurança contra a página.
+
+## Desenvolvimento e testes
+
+```bash
+# Núcleo compartilhado
+python tools/sync_extension_core.py --check
+
+# 64 cenários do núcleo
+python tests/run_tests.py
+
+# 28 cenários de settings, guard, sessão e adaptadores com fixtures DOM
+python tests/extension/run_adapter_tests.py
+
+# 9 cenários que carregam a extensão real (service worker, popup e opções)
+python tests/extension/run_page_tests.py
+
+# Validação estática (manifest, permissões, CSP, listas, ícones, APIs proibidas)
+python tools/validate_extension.py
+
+# Ícones reproduzíveis
+python tools/make_extension_icons.py --check
+
+# Sintaxe de todo JavaScript da extensão
+node --check extension/content/content.js
 ```
-extension/
-├── manifest.json          # MV3, sem permissões e sem storage
-├── content/overlay.js     # UI em Shadow DOM fechado + chamada ao Pipeline
-└── vendor/                # cópias geradas de js/*.js (não editar)
-```
 
-## Sincronização do núcleo
+Os adaptadores são testados com fixtures locais; o CI não acessa os sites
+reais. Mudanças de layout nos serviços podem exigir atualização dos seletores.
 
-O núcleo é copiado por `tools/sync_extension_core.py`. O workflow de CI usa
-`--check` para impedir que a extensão divirja da aplicação web.
+## Solução de problemas
+
+| Sintoma | Ação |
+|---|---|
+| Botão não aparece | Confirme o domínio suportado e recarregue a aba. |
+| Popup diz que o content script não respondeu | Recarregue a página do serviço de IA. |
+| "Campo de prompt não encontrado" | O site mudou o layout; atualize o adaptador e os testes. |
+| Envio bloqueado | Leia os motivos no painel; corrija o texto ou reative entidades e analise de novo. |
+| "O texto do campo mudou" | A prévia expirou; pressione Enter para analisar novamente. |
+| Reidentificação indisponível | Use `tag_num`, autorize a reversão e envie um prompt na mesma sessão. |

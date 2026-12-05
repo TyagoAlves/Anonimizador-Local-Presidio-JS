@@ -250,13 +250,18 @@ Após o processamento, revise a análise de risco e a saída validada antes de c
 
 O modo HMAC-SHA-256 depende de `window.crypto.subtle`. Alguns navegadores exigem contexto seguro, como HTTPS ou localhost. Quando o recurso não estiver disponível, a operação é bloqueada por meio do mecanismo fail-closed.
 
-## Extensão de navegador (protótipo)
+## Extensão de navegador
 
-A pasta [`extension/`](extension/README.md) contém um esqueleto MV3 que reutiliza exatamente o mesmo núcleo da aplicação web, copiado para `extension/vendor/` e verificado pelo CI. O painel flutuante captura o texto de um campo do ChatGPT, Claude ou Gemini, executa o pipeline localmente e libera a cópia somente após a validação fail-closed.
+A pasta [`extension/`](extension/README.md) contém uma extensão MV3 que reutiliza exatamente o mesmo núcleo da aplicação web, copiado para `extension/vendor/` e verificado pelo CI. Ela intercepta o envio em ChatGPT, Claude e Gemini, executa o pipeline localmente e só substitui o campo após a validação fail-closed e a autorização explícita do usuário.
 
-- Sem rede, sem `chrome.storage`, sem `localStorage` e sem telemetria.
-- O campo da página hospedeira não é modificado: o usuário revisa e copia a saída validada.
-- O Shadow DOM fechado isola a interface da extensão, mas **não é uma fronteira de segurança** contra a página. O site ainda pode ler o que for digitado diretamente nele.
+- Sem rede, sem telemetria e sem backend.
+- `chrome.storage.local` guarda apenas preferências não sensíveis (`enabled`, `mode`, `allowReversal`, `sites`, `entities`).
+- Prompt, resposta, termos extras e mapa de reidentificação nunca são persistidos.
+- A reidentificação é manual, somente no modo de tags numeradas autorizado, e aparece apenas no painel.
+- O Shadow DOM fechado isola a interface da extensão, mas **não é uma fronteira de segurança** contra a página. O site ainda pode ler o texto digitado no campo antes da substituição.
+- A detecção é heurística e não garante 0% de PII.
+
+Leia [`docs/EXTENSION-ARCHITECTURE.md`](docs/EXTENSION-ARCHITECTURE.md) e [`docs/EXTENSION-SECURITY.md`](docs/EXTENSION-SECURITY.md).
 
 ## Testes
 
@@ -286,9 +291,21 @@ O runner:
 
 **Importante:** uma aprovação de 64/64 testes valida somente os cenários cobertos pela suíte. Não comprova detecção universal de dados pessoais nem segurança absoluta.
 
+### Testes da extensão
+
+```bash
+python tests/extension/run_adapter_tests.py
+python tests/extension/run_page_tests.py
+python tools/validate_extension.py
+python tools/sync_extension_core.py --check
+python tools/make_extension_icons.py --check
+```
+
+A suíte da extensão cobre settings, guarda de envio, sessão/reidentificação e os três adaptadores com fixtures DOM locais (28 cenários). O runner de páginas carrega a extensão descompactada no Chrome headless e valida o service worker, o popup e as opções reais (9 cenários). Nenhum dos testes substitui a validação manual nos sites reais.
+
 ### Integração contínua
 
-O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa a suíte a cada push em `main` e em pull requests, usando Chrome headless em Ubuntu. O processo é o mesmo do comando local, sem serviços externos além da instalação do navegador. O mesmo workflow verifica se o núcleo vendorizado da extensão continua sincronizado com `js/`.
+O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa a suíte a cada push em `main` e na branch de desenvolvimento da extensão, além de pull requests, usando Chrome headless em Ubuntu. O processo é o mesmo do comando local, sem serviços externos além da instalação do navegador. O mesmo workflow verifica a sincronização do núcleo vendorizado, os ícones, a validação estática do manifest, os testes de adaptadores e os testes das páginas reais da extensão.
 
 ## Estrutura do projeto
 
@@ -305,18 +322,32 @@ O workflow [`.github/workflows/tests.yml`](.github/workflows/tests.yml) executa 
 │   └── app.js
 ├── extension/
 │   ├── manifest.json
+│   ├── background/
+│   ├── shared/
 │   ├── content/
-│   └── vendor/            # cópias geradas de js/*.js
+│   │   └── adapters/        # ChatGPT, Claude e Gemini
+│   ├── popup/
+│   ├── options/
+│   ├── icons/               # PNGs reproduzíveis
+│   └── vendor/              # cópias geradas de js/*.js
 ├── tools/
 │   ├── sync_extension_core.py
+│   ├── validate_extension.py
+│   ├── make_extension_icons.py
 │   └── capture_screenshots.py
 ├── tests/
 │   ├── suite.js
 │   ├── tests.html
-│   └── run_tests.py
+│   ├── run_tests.py
+│   └── extension/
+│       ├── adapters.html
+│       ├── run_adapter_tests.py
+│       └── run_page_tests.py
 ├── docs/
 │   ├── SEGURANCA-E-LIMITACOES.md
 │   ├── REVISAO-TECNICA.md
+│   ├── EXTENSION-ARCHITECTURE.md
+│   ├── EXTENSION-SECURITY.md
 │   └── images/
 ├── .github/
 │   └── workflows/

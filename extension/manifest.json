@@ -1,9 +1,36 @@
 {
   "manifest_version": 3,
   "name": "Anonimizador Local — Proteção de Prompt",
-  "version": "0.1.0",
-  "description": "Detecta, anonimiza e valida dados sensíveis localmente antes de enviar um prompt para serviços de IA. Sem rede e sem backend.",
+  "short_name": "Anonimizador Local",
+  "version": "1.0.0",
+  "description": "Detecta, anonimiza e valida dados sensíveis localmente antes de enviar um prompt para ChatGPT, Claude ou Gemini. Sem rede, sem backend e sem armazenar prompts.",
   "minimum_chrome_version": "102",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Anonimizador Local",
+    "default_popup": "popup/index.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options/index.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "permissions": [
+    "storage"
+  ],
   "content_scripts": [
     {
       "matches": [
@@ -19,10 +46,31 @@
         "vendor/anonymizer.js",
         "vendor/output-validator.js",
         "vendor/pipeline.js",
-        "content/overlay.js"
+        "shared/settings.js",
+        "content/guard.js",
+        "content/session.js",
+        "content/adapters/chatgpt.js",
+        "content/adapters/claude.js",
+        "content/adapters/gemini.js",
+        "content/content.js"
       ],
       "run_at": "document_idle"
     }
   ],
-  "permissions": []
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "content/overlay.css"
+      ],
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*",
+        "https://gemini.google.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+  }
 }

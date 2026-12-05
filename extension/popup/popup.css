@@ -1,0 +1,58 @@
+html,
+body {
+  width: 382px;
+}
+
+.popup {
+  width: 382px;
+  padding: 14px;
+}
+
+.popup-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+
+.status-card {
+  background:
+    radial-gradient(circle at 0% 0%, rgba(139, 124, 232, 0.14), transparent 55%),
+    var(--surface);
+}
+
+.status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-detail {
+  margin: 7px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+#reversal-row[hidden] {
+  display: none !important;
+}
+
+.actions {
+  margin-top: 11px;
+}
+
+.note {
+  font-size: 10px;
+}
+
+#open-panel:disabled,
+#clear-session:disabled {
+  opacity: 0.4;
+}
+
+.popup .card {
+  padding: 11px;
+}

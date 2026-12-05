@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Testes da Extensão — Adaptadores e Helpers</title>
+<style>
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0b0e14; color: #e2e8f0; padding: 20px; max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 1.2rem; margin-bottom: 10px; }
+  .summary { padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-weight: 600; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+  .ok { color: #86efac; }
+  .fail { color: #fca5a5; }
+  .row { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.08); font-size: .85rem; }
+  .err { font-size: .78rem; color: #fca5a5; margin-top: 3px; font-family: Consolas, monospace; }
+  #fixtures { position: relative; }
+  #fixtures textarea,
+  #fixtures input[type="text"],
+  #fixtures [contenteditable="true"] { display: block; width: 420px; height: 84px; margin: 4px 0; background: #111827; color: #e5e7eb; border: 1px solid #334155; }
+  #fixtures button { display: inline-block; width: 110px; height: 36px; margin: 4px 4px 4px 0; }
+  #fixtures [data-message-author-role],
+  #fixtures [data-testid="assistant-message"],
+  #fixtures model-response,
+  #fixtures message-content { display: block; min-height: 22px; margin: 4px 0; color: #cbd5e1; }
+</style>
+</head>
+<body>
+  <h1>Suíte da Extensão — Adaptadores, Guarda e Sessão</h1>
+  <div id="summary" class="summary">Executando testes...</div>
+  <div id="results"></div>
+  <div id="fixtures" aria-hidden="true"></div>
+
+  <script src="../../extension/vendor/crypto.js"></script>
+  <script src="../../extension/vendor/detector.js"></script>
+  <script src="../../extension/vendor/risk-analyzer.js"></script>
+  <script src="../../extension/vendor/anonymizer.js"></script>
+  <script src="../../extension/vendor/output-validator.js"></script>
+  <script src="../../extension/vendor/pipeline.js"></script>
+  <script src="../../extension/shared/settings.js"></script>
+  <script src="../../extension/content/guard.js"></script>
+  <script src="../../extension/content/session.js"></script>
+  <script src="../../extension/content/adapters/chatgpt.js"></script>
+  <script src="../../extension/content/adapters/claude.js"></script>
+  <script src="../../extension/content/adapters/gemini.js"></script>
+  <script>
+  (function () {
+    "use strict";
+
+    const Shared = window.AnonShared;
+    const Guard = window.AnonGuard;
+    const Session = window.AnonSession;
+    const Adapters = window.AnonAdapters;
+    const Detector = window.PresidioLocal.Detector;
+    const Anonymizer = window.PresidioLocal.Anonymizer;
+    const fixtures = document.getElementById("fixtures");
+
+    const results = [];
+
+    function assert(condition, message) {
+      if (!condition) throw new Error(message || "condição falsa");
+    }
+
+    function equal(actual, expected, label) {
+      const a = JSON.stringify(actual);
+      const e = JSON.stringify(expected);
+      if (a !== e) throw new Error(`${label || "valor"}: esperado ${e}, recebido ${a}`);
+    }
+
+    async function test(name, fn) {
+      try {
+        await fn();
+        results.push({ name, ok: true });
+      } catch (err) {
+        results.push({ name, ok: false, error: String((err && err.message) || err) });
+      }
+    }
+
+    function resetFixtures() {
+      fixtures.replaceChildren();
+    }
+
+    function addHTML(html) {
+      resetFixtures();
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML = html;
+      while (wrapper.firstChild) fixtures.append(wrapper.firstChild);
+      return fixtures;
+    }
+
+    function keyEvent(init) {
+      return Object.assign({
+        key: "Enter",
+        keyCode: 13,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        isComposing: false
+      }, init || {});
+    }
+
+    function mockResult(text, pairs) {
+      const reversalMap = new Map(pairs);
+      return {
+        approved: true,
+        anonymized: { text, reversalMap },
+        findings: pairs.map(([token]) => ({ entity: token.replace(/^<|_\d+>$/g, "") })),
+        risk: { level: "ALTO", totalFindings: pairs.length, highSensitivityCount: pairs.length, warnings: [] }
+      };
+    }
+
+    async function run() {
+      // ---------- Configurações compartilhadas ----------
+      await test("settings: padrões são sanitizados e completos", () => {
+        const defaults = Shared.cloneDefaults();
+        equal(Shared.SITE_IDS, ["chatgpt", "claude", "gemini"], "sites");
+        equal(defaults.mode, "tag", "modo padrão");
+        equal(defaults.enabled, true, "ativo por padrão");
+        equal(defaults.allowReversal, false, "reversão desligada");
+        equal(Object.keys(defaults.entities).length, Shared.ENTITY_IDS.length, "entidades");
+        assert(defaults.sites.chatgpt && defaults.sites.claude && defaults.sites.gemini, "sites ativos");
+      });
+
+      await test("settings: modo inválido cai para tag e campos desconhecidos somem", () => {
+        const clean = Shared.sanitizeSettings({
+          enabled: false,
+          mode: "invalido",
+          allowReversal: true,
+          sites: { chatgpt: false, desconhecido: true },
+          entities: { CPF: false },
+          prompt: "texto sensível",
+          token: "<CPF_1>"
+        });
+        equal(clean.mode, "tag", "modo");
+        equal(clean.enabled, false, "enabled");
+        equal(clean.allowReversal, false, "reversão fora de tag_num");
+        equal(clean.sites.chatgpt, false, "site desligado");
+        equal(clean.sites.claude, true, "site ausente mantém padrão");
+        equal(clean.entities.CPF, false, "entidade desligada");
+        assert(!("prompt" in clean), "prompt descartado");
+        assert(!("token" in clean), "token descartado");
+      });
+
+      await test("settings: allowReversal só permanece em tag_num", () => {
+        equal(Shared.sanitizeSettings({ mode: "tag_num", allowReversal: true }).allowReversal, true, "tag_num");
+        equal(Shared.sanitizeSettings({ mode: "hmac", allowReversal: true }).allowReversal, false, "hmac");
+      });
+
+      await test("settings: merge parcial preserva o restante", () => {
+        const merged = Shared.mergeSettings(Shared.cloneDefaults(), { sites: { claude: false } });
+        equal(merged.sites.claude, false, "claude");
+        equal(merged.sites.chatgpt, true, "chatgpt");
+        equal(Shared.entitySet(merged).size, Shared.ENTITY_IDS.length, "entidades preservadas");
+      });
+
+      await test("settings: ENTITY_IDS acompanha Detector.ENTITIES", () => {
+        equal(Shared.ENTITY_IDS, Detector.ENTITIES.map((e) => e.id), "lista de entidades");
+      });
+
+      await test("adapters: ids registrados batem com SITE_IDS", () => {
+        equal(Shared.SITE_IDS, ["chatgpt", "claude", "gemini"], "sites");
+        for (const id of Shared.SITE_IDS) {
+          assert(Adapters[id], `adaptador ausente: ${id}`);
+          equal(Adapters[id].id, id, `id de ${id}`);
+        }
+      });
+
+      // ---------- Guarda de envio ----------
+      await test("guard: editabilidade e visibilidade", () => {
+        addHTML(`
+          <textarea id="t"></textarea>
+          <textarea id="ro" readonly></textarea>
+          <input id="pwd" type="password">
+          <input id="txt" type="text">
+          <div id="ce" contenteditable="true"></div>
+        `);
+        equal(Guard.isEditable(document.getElementById("t")), true, "textarea");
+        equal(Guard.isEditable(document.getElementById("ro")), false, "readonly");
+        equal(Guard.isEditable(document.getElementById("pwd")), false, "password");
+        equal(Guard.isEditable(document.getElementById("txt")), true, "text");
+        equal(Guard.isEditable(document.getElementById("ce")), true, "contenteditable");
+        equal(Guard.isEditableAndVisible(document.getElementById("t")), true, "visível");
+      });
+
+      await test("guard: leitura e substituição de textarea disparam input/change", () => {
+        addHTML('<textarea id="t"></textarea>');
+        const el = document.getElementById("t");
+        let inputs = 0;
+        let changes = 0;
+        el.addEventListener("input", () => inputs++);
+        el.addEventListener("change", () => changes++);
+        equal(Guard.setEditableText(el, "CPF 111.111.111-11"), true, "substituiu");
+        equal(Guard.getEditableText(el), "CPF 111.111.111-11", "leitura");
+        assert(inputs >= 1 && changes >= 1, "eventos disparados");
+      });
+
+      await test("guard: leitura e substituição de contenteditable", () => {
+        addHTML('<div id="ce" contenteditable="true"></div>');
+        const el = document.getElementById("ce");
+        equal(Guard.setEditableText(el, "texto editável"), true, "substituiu");
+        equal(Guard.normalizarTextoComparacao(Guard.getEditableText(el)), "texto editável", "leitura");
+      });
+
+      await test("guard: Enter envia, Shift+Enter e IME não", () => {
+        equal(Guard.shouldInterceptKeydown(keyEvent()), true, "Enter");
+        equal(Guard.shouldInterceptKeydown(keyEvent({ shiftKey: true })), false, "Shift+Enter");
+        equal(Guard.shouldInterceptKeydown(keyEvent({ altKey: true })), false, "Alt+Enter");
+        equal(Guard.shouldInterceptKeydown(keyEvent({ isComposing: true })), false, "IME");
+        equal(Guard.shouldInterceptKeydown(keyEvent({ keyCode: 229 })), false, "IME keyCode");
+        equal(Guard.shouldInterceptKeydown(keyEvent({ key: "a" })), false, "outra tecla");
+      });
+
+      await test("guard: hash estável e sensível à mudança", () => {
+        equal(Guard.hashText("abc"), Guard.hashText("abc"), "estável");
+        assert(Guard.hashText("abc") !== Guard.hashText("abd"), "detecta mudança");
+        equal(Guard.hashText("").length, 8, "8 dígitos hex");
+      });
+
+      await test("guard: seleciona o maior campo editável visível", () => {
+        addHTML(`
+          <textarea id="small" style="width:180px;height:30px"></textarea>
+          <textarea id="big" style="width:520px;height:110px"></textarea>
+        `);
+        const found = Guard.findLargestEditable(document);
+        equal(found && found.id, "big", "maior campo");
+      });
+
+      await test("guard: reconhece rótulos de envio", () => {
+        addHTML(`
+          <button id="send" aria-label="Send message">Send</button>
+          <button id="share" aria-label="Share conversation">Share</button>
+          <button id="send2">Enviar</button>
+        `);
+        equal(Guard.isSendButtonLabel(document.getElementById("send")), true, "Send");
+        equal(Guard.isSendButtonLabel(document.getElementById("send2")), true, "Enviar");
+        equal(Guard.isSendButtonLabel(document.getElementById("share")), false, "Share");
+      });
+
+      await test("guard: resumo e decisão fail-closed", () => {
+        const summary = Guard.summarizeFindings([
+          { entity: "CPF" }, { entity: "CPF" }, { entity: "EMAIL" }
+        ]);
+        equal(summary, [{ entity: "CPF", count: 2 }, { entity: "EMAIL", count: 1 }], "resumo");
+        equal(Guard.decideOutcome({ approved: false, anonymized: { text: "x" }, findings: [] }), "block", "bloqueado");
+        equal(Guard.decideOutcome({ approved: true, anonymized: { text: "x" }, findings: [] }), "review-empty", "vazio");
+        equal(Guard.decideOutcome({ approved: true, anonymized: { text: "x" }, findings: [{ entity: "CPF" }] }), "review-transform", "transformado");
+      });
+
+      // ---------- Sessão e reidentificação ----------
+      await test("session: numeração global evita colisão entre prompts", () => {
+        const session = Session.createSession();
+        const first = session.integrate(mockResult("A <CPF_1>", [["<CPF_1>", "111.111.111-11"]]));
+        equal(first.ok, true, "primeiro ok");
+        equal(first.text, "A <CPF_1>", "primeiro token");
+
+        const second = session.integrate(mockResult("B <CPF_1>", [["<CPF_1>", "222.222.222-22"]]));
+        equal(second.text, "B <CPF_2>", "segundo token renomeado");
+        equal(session.stats().tokens, 2, "dois tokens");
+
+        const repeated = session.integrate(mockResult("C <CPF_1>", [["<CPF_1>", "111.111.111-11"]]));
+        equal(repeated.text, "C <CPF_1>", "valor repetido reutiliza token");
+        equal(session.stats().tokens, 2, "sem token extra");
+
+        session.clear();
+        equal(session.stats().tokens, 0, "limpo");
+      });
+
+      await test("session: reidentifica somente com mapa e consentimento interno", () => {
+        const session = Session.createSession();
+        session.integrate(mockResult("A <CPF_1>", [["<CPF_1>", "111.111.111-11"]]));
+        session.integrate(mockResult("B <CPF_1>", [["<CPF_1>", "222.222.222-22"]]));
+
+        const out = session.reidentify("Titular <CPF_1> e dependente <CPF_2>.");
+        equal(out.ok, true, "ok");
+        equal(out.text, "Titular 111.111.111-11 e dependente 222.222.222-22.", "reidentificado");
+      });
+
+      await test("session: modo sem mapa não cria tokens", () => {
+        const session = Session.createSession();
+        const out = session.integrate({ approved: true, anonymized: { text: "<CPF> e [REMOVIDO]", reversalMap: null } });
+        equal(out.ok, true, "ok");
+        equal(out.text, "<CPF> e [REMOVIDO]", "texto preservado");
+        equal(out.mapped, 0, "sem mapa");
+        equal(session.stats().tokens, 0, "sem tokens");
+      });
+
+      await test("session: resultado bloqueado não integra", () => {
+        const session = Session.createSession();
+        equal(session.integrate({ approved: false, anonymized: { text: "x", reversalMap: new Map() } }).ok, false, "bloqueado");
+        equal(session.stats().tokens, 0, "sem tokens");
+      });
+
+      await test("session: sem mapa, reidentificação retorna empty-map", () => {
+        const session = Session.createSession();
+        const out = session.reidentify("<CPF_1>");
+        equal(out.ok, false, "falha");
+        equal(out.reason, "empty-map", "motivo");
+      });
+
+      await test("session: mapa real do Anonymizer sobrevive ao remapeamento", async () => {
+        const result = await window.PresidioLocal.Pipeline.run(
+          "Meu CPF é 529.982.247-25 e outro é 111.444.777-35.",
+          { mode: "tag_num", allowReversal: true }
+        );
+        equal(result.approved, true, "aprovado");
+        const session = Session.createSession();
+        const integrated = session.integrate(result);
+        equal(integrated.ok, true, "integrado");
+        assert(/<CPF_1>/.test(integrated.text) && /<CPF_2>/.test(integrated.text), "tokens numerados");
+        const reverted = session.reidentify(integrated.text);
+        equal(reverted.ok, true, "revertido");
+        equal(reverted.text, "Meu CPF é 529.982.247-25 e outro é 111.444.777-35.", "texto original");
+      });
+
+      await test("session: reidentificação não corrompe tokens de dois dígitos", () => {
+        const pairs = [];
+        const parts = [];
+        for (let i = 1; i <= 11; i++) {
+          pairs.push([`<CPF_${i}>`, `valor-${i}`]);
+          parts.push(`<CPF_${i}>`);
+        }
+        const session = Session.createSession();
+        session.integrate({ approved: true, anonymized: { text: parts.join(" "), reversalMap: new Map(pairs) } });
+        const out = session.reidentify(parts.join(" "));
+        equal(out.ok, true, "ok");
+        equal(out.text, pairs.map(([, value]) => value).join(" "), "todos os tokens preservados");
+      });
+
+      await test("session: Anonymizer.revert exige consentimento explícito", () => {
+        const map = new Map([["<CPF_1>", "111.111.111-11"]]);
+        let blocked = false;
+        try {
+          Anonymizer.revert("<CPF_1>", map, {});
+        } catch (_) {
+          blocked = true;
+        }
+        assert(blocked, "sem consentimento deve lançar");
+        equal(Anonymizer.revert("<CPF_1>", map, { explicitUserConsent: true }), "111.111.111-11", "com consentimento");
+      });
+
+      // ---------- Adaptadores com fixtures DOM ----------
+      await test("adapters: ChatGPT encontra campo, botão e última resposta", () => {
+        addHTML(`
+          <textarea id="prompt-textarea"></textarea>
+          <button id="send" data-testid="send-button" aria-label="Send prompt">Send</button>
+          <div data-message-author-role="assistant">Primeira resposta</div>
+          <div data-message-author-role="assistant">Segunda resposta</div>
+        `);
+        const adapter = Adapters.chatgpt;
+        equal(adapter.matches({ hostname: "chatgpt.com" }), true, "chatgpt.com");
+        equal(adapter.matches({ hostname: "chat.openai.com" }), true, "chat.openai.com");
+        equal(adapter.matches({ hostname: "example.com" }), false, "outro domínio");
+        equal(adapter.findComposer(document).id, "prompt-textarea", "campo");
+        equal(adapter.findSendButton(document).id, "send", "botão");
+        equal(adapter.isSendButton(document.getElementById("send")), true, "isSendButton");
+        equal(adapter.getLastResponse(document), "Segunda resposta", "resposta");
+      });
+
+      await test("adapters: ChatGPT ignora botão desabilitado", () => {
+        addHTML(`
+          <textarea id="prompt-textarea"></textarea>
+          <button id="send" data-testid="send-button" disabled>Send</button>
+        `);
+        equal(Adapters.chatgpt.findSendButton(document), null, "sem botão ativo");
+        equal(Adapters.chatgpt.isSendButton(document.getElementById("send")), false, "desabilitado");
+      });
+
+      await test("adapters: Claude encontra campo, botão e última resposta", () => {
+        addHTML(`
+          <div id="composer" class="ProseMirror" contenteditable="true">Prompt Claude</div>
+          <button id="send" aria-label="Send Message">Send</button>
+          <div data-testid="assistant-message">Resposta um</div>
+          <div data-testid="assistant-message">Resposta dois</div>
+        `);
+        const adapter = Adapters.claude;
+        equal(adapter.matches({ hostname: "claude.ai" }), true, "claude.ai");
+        equal(adapter.matches({ hostname: "chatgpt.com" }), false, "outro domínio");
+        equal(adapter.findComposer(document).id, "composer", "campo");
+        equal(adapter.findSendButton(document).id, "send", "botão");
+        equal(adapter.getLastResponse(document), "Resposta dois", "resposta");
+      });
+
+      await test("adapters: Gemini encontra campo, botão e última resposta", () => {
+        addHTML(`
+          <rich-textarea>
+            <div id="composer" class="ql-editor" contenteditable="true">Prompt Gemini</div>
+          </rich-textarea>
+          <button id="send" aria-label="Send message">Send</button>
+          <model-response>Resposta A</model-response>
+          <model-response>Resposta B</model-response>
+        `);
+        const adapter = Adapters.gemini;
+        equal(adapter.matches({ hostname: "gemini.google.com" }), true, "gemini.google.com");
+        equal(adapter.matches({ hostname: "claude.ai" }), false, "outro domínio");
+        equal(adapter.findComposer(document).id, "composer", "campo");
+        equal(adapter.findSendButton(document).id, "send", "botão");
+        equal(adapter.getLastResponse(document), "Resposta B", "resposta");
+      });
+
+      await test("adapters: botão de feedback não é confundido com envio", () => {
+        addHTML(`
+          <textarea id="prompt-textarea"></textarea>
+          <button id="feedback" aria-label="Share feedback">Share feedback</button>
+        `);
+        equal(Adapters.chatgpt.isSendButton(document.getElementById("feedback")), false, "feedback");
+      });
+
+      await test("adapters: findComposer cai para o maior editável quando o seletor falha", () => {
+        addHTML('<div id="fallback" contenteditable="true" style="width:480px;height:90px"></div>');
+        equal(Adapters.chatgpt.findComposer(document).id, "fallback", "fallback");
+      });
+
+      resetFixtures();
+
+      const failed = results.filter((r) => !r.ok);
+      const report = {
+        total: results.length,
+        passed: results.length - failed.length,
+        failed: failed.length,
+        results
+      };
+      window.__ADAPTER_TEST_REPORT__ = report;
+
+      const sumEl = document.getElementById("summary");
+      sumEl.textContent = `Resultado: ${report.passed}/${report.total} passaram · ${report.failed} falharam`;
+      sumEl.className = "summary " + (report.failed === 0 ? "ok" : "fail");
+
+      const resEl = document.getElementById("results");
+      for (const r of results) {
+        const div = document.createElement("div");
+        div.className = "row";
+        const status = document.createElement("span");
+        status.className = r.ok ? "ok" : "fail";
+        status.textContent = r.ok ? "PASS" : "FAIL";
+        div.append(status, document.createTextNode(` — ${r.name}`));
+        if (!r.ok) {
+          const err = document.createElement("div");
+          err.className = "err";
+          err.textContent = r.error;
+          div.append(err);
+        }
+        resEl.append(div);
+      }
+    }
+
+    window.__ADAPTER_TEST_REPORT__ = null;
+    run().catch((err) => {
+      window.__ADAPTER_TEST_REPORT__ = {
+        total: results.length + 1,
+        passed: results.filter((r) => r.ok).length,
+        failed: results.filter((r) => !r.ok).length + 1,
+        results: results.concat([{ name: "execução da suíte", ok: false, error: String(err) }])
+      };
+    });
+  })();
+  </script>
+</body>
+</html>
