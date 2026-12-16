@@ -130,6 +130,8 @@
       name: "Data de nascimento válida detectada; data impossível ou sem contexto ignorada",
       run: () => {
         assert(hasEntity(Detector.detect("Data de nascimento: 14/05/1991"), "DATA_NASC", "14/05/1991"), "Data de nascimento válida não detectada");
+        assert(hasEntity(Detector.detect("Ela nasceu em 14/05/1991."), "DATA_NASC", "14/05/1991"), "Data após 'nasceu em' não detectada");
+        assert(hasEntity(Detector.detect("Ele nascerá em 14/05/1991."), "DATA_NASC") === false, "Data futura sem contexto de nascimento aceita");
         assert(!hasEntity(Detector.detect("Data de nascimento: 31/02/1991"), "DATA_NASC"), "Data impossível aceita");
         assert(!hasEntity(Detector.detect("Prazo de entrega: 14/05/2026"), "DATA_NASC"), "Data comum sem contexto de nascimento marcada como DATA_NASC");
       }
@@ -183,6 +185,10 @@
       run: () => {
         const f = Detector.detect("Chave sk-live1234567890abcdef | Bearer abcdefghijklmnop1234 | senha=MinhaSenhaSegura1 | eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop");
         assert(f.filter(x => x.entity === "CREDENCIAL").length >= 4, "Credenciais/tokens não detectados");
+        const comQualificador = Detector.detect("API_KEY: sk_test_exemplo000000000000\nSenha temporária: Exemplo@2026\nToken: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert(hasEntity(comQualificador, "CREDENCIAL", "sk_test_exemplo000000000000"), "API key com prefixo sk_test_ não detectada");
+        assert(hasEntity(comQualificador, "CREDENCIAL", "Exemplo@2026"), "Senha com qualificador não detectada");
+        assert(comQualificador.filter(x => x.entity === "CREDENCIAL").length >= 3, "Token Bearer não detectado junto dos demais");
       }
     },
     {
@@ -202,6 +208,8 @@
       run: () => {
         const f = Detector.detect("Rua das Flores, 123 - Centro, São Paulo - SP");
         assert(hasEntity(f, "ENDERECO"), "Endereço não detectado");
+        const quadra = Detector.detect("- Endereço: SQN 204, Bloco B, Apartamento 305, Asa Norte, Brasília - DF, CEP 70842-020.");
+        assert(hasEntity(quadra, "ENDERECO"), "Endereço com quadra/setor não detectado");
         assert(!hasEntity(Detector.detect("Rua das Flores, Centro"), "ENDERECO"), "Logradouro sem número marcado como endereço");
       }
     },
@@ -493,6 +501,20 @@
         const res = await pipeline("CPF 529.982.247-25");
         assert(res.validation.approved === true && res.validation.status === "LIBERADO_COM_RESSALVA", "Pipeline limpo não aprovado: " + motivoBloqueio(res.validation));
         assert(res.validation.guaranteesZeroPII === false, "Validador declarou garantia de 0% PII");
+      }
+    },
+    {
+      name: "Regressão E6: nascimento, endereço e senha qualificada são removidos antes do envio",
+      run: async () => {
+        const txt = "Cliente Ana Souza nasceu em 15/08/1987. Endereço: SQN 204, Bloco B, Apartamento 305, Asa Norte, Brasília - DF, CEP 70842-020.\nSenha temporária: Exemplo@2026";
+        const res = await pipeline(txt);
+        assert(hasEntity(res.findings, "DATA_NASC"), "Data após 'nasceu em' não foi detectada no fluxo");
+        assert(hasEntity(res.findings, "ENDERECO"), "Endereço com quadra/setor não foi detectado no fluxo");
+        assert(hasEntity(res.findings, "CREDENCIAL"), "Senha com qualificador não foi detectada no fluxo");
+        assert(!res.anon.text.includes("15/08/1987"), "Data de nascimento permaneceu na saída");
+        assert(!res.anon.text.includes("SQN 204"), "Endereço permaneceu na saída");
+        assert(!res.anon.text.includes("Exemplo@2026"), "Senha permaneceu na saída");
+        assert(res.validation.approved === true, "Saída anonimizada foi bloqueada: " + motivoBloqueio(res.validation));
       }
     },
     {

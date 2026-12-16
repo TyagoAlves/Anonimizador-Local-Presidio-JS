@@ -51,6 +51,7 @@ EXPECTED_CONTENT_SCRIPTS = [
     "shared/settings.js",
     "content/guard.js",
     "content/session.js",
+    "content/response-audit.js",
     "content/adapters/chatgpt.js",
     "content/adapters/claude.js",
     "content/adapters/gemini.js",

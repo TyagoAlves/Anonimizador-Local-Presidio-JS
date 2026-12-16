@@ -21,7 +21,7 @@ Fora do escopo: contornar a política de privacidade do site, garantir 0% de
 PII, persistir prompts, enviar dados para qualquer servidor ou alterar a
 resposta do site na página.
 
-## E1–E5
+## E1–E6
 
 | Etapa | Entrega |
 |---|---|
@@ -30,6 +30,7 @@ resposta do site na página.
 | E3 | Tokens e reidentificação: sessão volátil, numeração global por entidade, prévia e autorização. |
 | E4 | Claude e Gemini: adaptadores próprios, seletores e fallback para o maior campo editável. |
 | E5 | Segurança e publicação: validador estático, testes locais, documentação, ícones e CI. |
+| E6 | Verificação pós-teste: último texto aplicado no campo, auditoria da resposta visível e regressões de nascimento, endereço e senha. |
 
 ## Mapa de arquivos
 
@@ -45,6 +46,7 @@ extension/
 │   ├── content.js               # UI, guarda de envio, prévia e sessão
 │   ├── guard.js                 # helpers puros de campo/evento/hash
 │   ├── session.js               # mapa volátil e remapeamento de tokens
+│   ├── response-audit.js        # auditoria local da resposta (contagens)
 │   ├── overlay.css              # painel em Shadow DOM fechado
 │   └── adapters/
 │       ├── chatgpt.js
@@ -88,6 +90,7 @@ vendor/pipeline.js
 shared/settings.js
 content/guard.js
 content/session.js
+content/response-audit.js
 content/adapters/chatgpt.js
 content/adapters/claude.js
 content/adapters/gemini.js
@@ -168,6 +171,30 @@ content script resolve isso:
 Reidentificação só existe no modo `tag_num` com `allowReversal: true`. Em
 `tag`, `redact`, `mask` e `hmac` não há mapa.
 
+## Verificação pós-envio e da resposta
+
+O painel permite três verificações independentes, sem persistir nada:
+
+1. **Último texto colocado no campo** — depois de aplicar a saída validada, a
+   extensão guarda em memória o texto exato que escreveu no campo e o mostra em
+   um `textarea` somente leitura, com botão de copiar. Isso permite conferir o
+   que foi aplicado antes do envio, sem depender do DOM do site. O valor é
+   descartado ao fechar o painel, limpar a sessão ou recarregar a página.
+2. **Verificar última resposta** — `response-audit.js` roda o mesmo Detector
+   sobre o texto visível da última resposta e devolve apenas contagens por
+   entidade (`CPF×2`, `EMAIL×1`...). Os valores encontrados não são exibidos,
+   copiados nem enviados. Uma resposta limpa mostra "nenhuma entidade"; achados
+   mostram um aviso em amarelo.
+3. **Reidentificar resposta** — além de reidentificar no painel, a auditoria é
+   refeita sobre o texto bruto da resposta. Assim o usuário vê se a resposta
+   original ainda contém PII detectável, mesmo que os tokens tenham sido
+   revertidos.
+
+A auditoria é heurística e informativa: uma resposta sem achados não prova
+ausência de PII, e uma resposta com achados não é bloqueada automaticamente.
+Ela serve para detectar casos em que o modelo reproduziu dados que não estavam
+protegidos no texto enviado.
+
 ## Configurações
 
 `shared/settings.js` é a única fonte do esquema persistido:
@@ -247,8 +274,8 @@ Contrato comum:
 
 | Comando | Cobertura |
 |---|---|
-| `python tests/run_tests.py` | 64 cenários do núcleo no navegador |
-| `python tests/extension/run_adapter_tests.py` | 28 cenários de settings, guard, sessão e adaptadores com fixtures DOM |
+| `python tests/run_tests.py` | 65 cenários do núcleo no navegador |
+| `python tests/extension/run_adapter_tests.py` | 33 cenários de settings, guard, sessão, auditoria e adaptadores com fixtures DOM |
 | `python tests/extension/run_page_tests.py` | 9 cenários que carregam a extensão real: service worker, popup e opções |
 | `python tools/validate_extension.py` | manifest, permissões, CSP, ordem dos scripts, listas, ícones e ausência de APIs proibidas |
 | `python tools/sync_extension_core.py --check` | drift entre `js/` e `extension/vendor/` |
@@ -268,5 +295,8 @@ no sistema.
 - O site hospedeiro pode ler o texto digitado antes da substituição. O Shadow
   DOM fechado protege apenas a interface da extensão.
 - A detecção é heurística e não garante 0% de PII.
+- A auditoria da resposta também é heurística: ela sinaliza entidades
+  detectáveis, mas não impede que o modelo produza PII não reconhecida nem
+  bloqueia a resposta automaticamente.
 - Não há sincronização de preferências entre navegadores nem backup do mapa:
   o mapa é volátil por decisão de segurança.

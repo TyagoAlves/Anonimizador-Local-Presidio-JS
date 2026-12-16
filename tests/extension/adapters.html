@@ -37,6 +37,7 @@
   <script src="../../extension/shared/settings.js"></script>
   <script src="../../extension/content/guard.js"></script>
   <script src="../../extension/content/session.js"></script>
+  <script src="../../extension/content/response-audit.js"></script>
   <script src="../../extension/content/adapters/chatgpt.js"></script>
   <script src="../../extension/content/adapters/claude.js"></script>
   <script src="../../extension/content/adapters/gemini.js"></script>
@@ -47,6 +48,7 @@
     const Shared = window.AnonShared;
     const Guard = window.AnonGuard;
     const Session = window.AnonSession;
+    const Audit = window.AnonAudit;
     const Adapters = window.AnonAdapters;
     const Detector = window.PresidioLocal.Detector;
     const Anonymizer = window.PresidioLocal.Anonymizer;
@@ -334,6 +336,49 @@
         }
         assert(blocked, "sem consentimento deve lançar");
         equal(Anonymizer.revert("<CPF_1>", map, { explicitUserConsent: true }), "111.111.111-11", "com consentimento");
+      });
+
+      // ---------- Auditoria da resposta ----------
+      await test("audit: resposta com PII detectável é contada por entidade", () => {
+        const result = Audit.auditText("O CPF informado foi 111.444.777-35.");
+        equal(result.ok, true, "ok");
+        equal(result.counts.get("CPF"), 1, "contagem de CPF");
+        assert(result.total >= 1, "total de achados");
+        assert(result.labels.includes("CPF×1"), "rótulo por entidade");
+      });
+
+      await test("audit: resposta limpa não gera achados", () => {
+        const result = Audit.auditText("Resumo do atendimento sem dados pessoais.");
+        equal(result.ok, true, "ok");
+        equal(result.total, 0, "nenhum achado");
+        equal(result.labels, "", "rótulos vazios");
+        equal(result.counts.size, 0, "contagens vazias");
+      });
+
+      await test("audit: entrada vazia, nula ou só espaços não falha", () => {
+        for (const entrada of ["", "   ", null, undefined]) {
+          const result = Audit.auditText(entrada);
+          equal(result.ok, true, "ok para " + String(entrada));
+          equal(result.total, 0, "sem achados");
+          equal(result.findings.length, 0, "sem findings");
+        }
+      });
+
+      await test("audit: termos extras cadastrados entram na contagem", () => {
+        const result = Audit.auditText(
+          "O chamado menciona Projeto Aurora no resumo.",
+          { customTerms: "Projeto Aurora" }
+        );
+        equal(result.ok, true, "ok");
+        assert(result.counts.get("CUSTOM") >= 1, "termo extra contado");
+      });
+
+      await test("audit: rótulos não expõem o valor sensível", () => {
+        const result = Audit.auditText("O CPF informado foi 111.444.777-35.");
+        assert(!result.labels.includes("111.444.777-35"), "rótulo vazou CPF");
+        for (const entity of result.counts.keys()) {
+          assert(/^[A-Z_]+$/.test(entity), "chave de contagem inesperada: " + entity);
+        }
       });
 
       // ---------- Adaptadores com fixtures DOM ----------

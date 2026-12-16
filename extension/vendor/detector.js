@@ -554,19 +554,32 @@
     }
 
     // Endereço consome o restante da linha (até fim de frase) e exige número.
-    // Isso evita que CPF/telefone/nome dentro do endereço sejam substituídos
-    // separadamente e deixem o logradouro parcialmente exposto.
+    // Cobre logradouros clássicos, quadras/setores (ex.: SQN 204) e o rótulo
+    // explícito "Endereço:", que aceita formatos não previstos pelos prefixos.
     function scanEnderecos() {
       if (!enabledSet.has("ENDERECO")) return;
-      const re = /\b(?:Rua|R\.|Avenida|Av\.|Alameda|Al\.|Travessa|Tv\.|Praça|Praca|Rodovia|Rod\.|Estrada|Estr\.|Largo|Viela|Servidão|Servidao)[ \t]+[^\n]{2,300}/gi;
-      let m;
-      while ((m = re.exec(scanText)) !== null) {
-        let val = m[0];
+
+      function addEndereco(inicio, bruto) {
+        let val = bruto;
         const corteFrase = /\.\s+[A-ZÁÀÂÃÉÈÊÍÏÓÔÕÖÚÇ]/.exec(val);
         if (corteFrase) val = val.slice(0, corteFrase.index);
         val = val.replace(/[\s.;,]+$/, "");
-        if (!/\d/.test(val)) continue;
-        addMatch("ENDERECO", m.index, m.index + val.length, val, 0.995, "regex-endereco");
+        if (!/\d/.test(val)) return;
+        if (!/[A-Za-zÀ-ÿ]/.test(val)) return;
+        // "Endereço CEP ...", "Endereço IP ..." etc. são rótulos de outra entidade.
+        if (/^(?:CEP|IP|CPF|CNPJ|RG|CNH|PIS|E-?mail|Telefone|Tel|WhatsApp)\b/i.test(val)) return;
+        addMatch("ENDERECO", inicio, inicio + val.length, val, 0.995, "regex-endereco");
+      }
+
+      const prefixos = /\b(?:Rua|R\.|Avenida|Av\.|Alameda|Al\.|Travessa|Tv\.|Pra[çc]a|Rodovia|Rod\.|Estrada|Estr\.|Largo|Viela|Servid[ãa]o|Passagem|Beco|Quadra|Qd\.|Conjunto|Cj\.|Loteamento|Condom[íi]nio|Ch[áa]cara|S[íi]tio|Fazenda|Vila|Jardim|Parque|SQN|SQS|SQSW|SCLN|SCLS|SCN|SCS|SHN|SHS|SHIN|SHIS|SHCS|QNM|QNN|QNS|QNR|QMSW|QMS|CLN|CLS|EQN|EQS|EQL|EQI|SMPW|SAAN)[ \t]+[^\n]{2,300}/gi;
+      let m;
+      while ((m = prefixos.exec(scanText)) !== null) {
+        addEndereco(m.index, m[0]);
+      }
+
+      const rotulo = /\bEndere[çc]o(?:[ \t]+(?:[ée]|e))?[ \t]*[:#-]?[ \t]*([^\n]{5,300})/gi;
+      while ((m = rotulo.exec(scanText)) !== null) {
+        addEndereco(m.index + m[0].indexOf(m[1]), m[1]);
       }
     }
 
@@ -624,7 +637,7 @@
     scanRegex("DOCUMENTO", /\b(?:RG|CNH|PIS|PASEP|NIT|Passaporte|Matr[íi]cula|Registro|Inscri[çc][ãa]o|OAB|CRM|CREA)[ \t]*[:#\-]?[ \t]*([A-Z0-9.\-\/]{4,18})\b/gi, 0.95, "contexto-doc");
 
     // 7. Data de nascimento com contexto e data válida
-    scanRegex("DATA_NASC", /\b(?:nasc(?:imento|ido|ida)?|DN|data\s+de\s+nascimento)[ \t]*(?:em|:|-)?[ \t]*(\d{2}\/\d{2}\/\d{4})\b/gi, v => (validarDataBR(v) ? 0.90 : 0), "contexto-data");
+    scanRegex("DATA_NASC", /\b(?:nasc(?:imento|ido|ida|eu|er|eram|i)?(?![A-Za-zÀ-ÿ])|DN|data\s+de\s+nascimento)[ \t]*(?:em|:|-)?[ \t]*(\d{2}\/\d{2}\/\d{4})\b/gi, v => (validarDataBR(v) ? 0.90 : 0), "contexto-data");
 
     // 8. Número de processo judicial (padrão CNJ)
     scanRegex("PROCESSO", /\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b/g, v => (validarProcessoCNJ(v) ? 0.94 : 0), "regex-processo-cnj");
@@ -643,9 +656,10 @@
     scanRegex("PLACA", /\b[A-Z]{3}-?\d[A-Z0-9]\d{2}\b/g, 0.83, "regex-placa");
 
     // 13. Tokens, chaves de API, JWT e credenciais
-    scanRegex("CREDENCIAL", /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, 0.97, "regex-token");
+    scanRegex("CREDENCIAL", /\b(?:sk[_-][A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g, 0.97, "regex-token");
     scanRegex("CREDENCIAL", /\bBearer[ \t]+([A-Za-z0-9._\-]{16,})\b/gi, 0.95, "regex-bearer");
-    scanRegex("CREDENCIAL", /\b(?:senha|password|api[_-]?key|secret|access[_-]?token)[ \t]*[:=][ \t]*([^\s,;]{6,})/gi, 0.93, "contexto-credencial");
+    // Aceita qualificadores entre a palavra-chave e o separador ("senha temporaria: ...").
+    scanRegex("CREDENCIAL", /\b(?:senha|password|passwd|api[ _-]?key|secret|access[ _-]?token|token)\b(?:[ \t]+[A-Za-zÀ-ÿ]+){0,3}[ \t]*[:=][ \t]*(?:Bearer[ \t]+)?([^\s,;]{6,})/gi, 0.93, "contexto-credencial");
     scanRegex("CREDENCIAL", /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, 0.99, "regex-chave-privada");
 
     // 14. Nomes de Pessoas em PT-BR

@@ -22,9 +22,10 @@
   const guard = window.AnonGuard;
   const shared = window.AnonShared;
   const sessionFactory = window.AnonSession;
+  const audit = window.AnonAudit;
   const adapters = window.AnonAdapters;
 
-  if (!core || !core.Pipeline || !guard || !shared || !sessionFactory || !adapters) return;
+  if (!core || !core.Pipeline || !guard || !shared || !sessionFactory || !audit || !adapters) return;
 
   const HOST_ID = "anonimizador-local-host";
   if (document.getElementById(HOST_ID)) return;
@@ -265,6 +266,29 @@
         ])
       ]),
 
+      h("section", { class: "preview", id: "anon-last-sent", hidden: true }, [
+        h("div", { class: "section-head" }, [
+          h("span", { class: "section-title", text: "Último texto colocado no campo" }),
+          h("button", { class: "mini", id: "anon-copy-last-sent", type: "button", disabled: true, text: "Copiar" })
+        ]),
+        h("p", { class: "hint", text: "Confira o que a extensão aplicou antes do envio. O site pode transformar o texto; verifique também o campo." }),
+        h("textarea", {
+          class: "output",
+          id: "anon-last-sent-text",
+          readonly: true,
+          placeholder: "Nenhum texto aplicado nesta sessão."
+        })
+      ]),
+
+      h("div", { class: "section-head response-head" }, [
+        h("span", { class: "section-title", text: "Verificar resposta" }),
+        h("span", { class: "pill", id: "anon-response-audit", text: "não analisada" })
+      ]),
+      h("p", { class: "hint", text: "Verifica o texto visível da última resposta em busca de entidades detectáveis, sem exibir os valores." }),
+      h("div", { class: "actions-row" }, [
+        h("button", { class: "btn", id: "anon-audit-response", type: "button", text: "Verificar última resposta" })
+      ]),
+
       h("div", { class: "section-head response-head" }, [
         h("span", { class: "section-title", text: "Reidentificar resposta" }),
         h("span", { class: "pill", id: "anon-map-pill", text: "0 tokens" })
@@ -335,6 +359,11 @@
     send: wrap.querySelector("#anon-send"),
     replace: wrap.querySelector("#anon-replace"),
     cancel: wrap.querySelector("#anon-cancel"),
+    lastSent: wrap.querySelector("#anon-last-sent"),
+    lastSentText: wrap.querySelector("#anon-last-sent-text"),
+    copyLastSent: wrap.querySelector("#anon-copy-last-sent"),
+    auditResponse: wrap.querySelector("#anon-audit-response"),
+    responseAudit: wrap.querySelector("#anon-response-audit"),
     reidentify: wrap.querySelector("#anon-reidentify"),
     copyResponse: wrap.querySelector("#anon-copy-response"),
     response: wrap.querySelector("#anon-response"),
@@ -404,6 +433,7 @@
     hidePreview();
     ui.response.value = "";
     ui.copyResponse.disabled = true;
+    resetResponseAudit();
     ui.panel.hidden = true;
     ui.fab.hidden = false;
     ui.fab.setAttribute("aria-expanded", "false");
@@ -875,6 +905,7 @@
 
     const finalText = guard.getEditableText(composer);
     state.approvedHash = guard.hashText(finalText);
+    recordLastSent(finalText);
     state.pending = null;
     hidePreviewKeepPanel();
 
@@ -890,6 +921,63 @@
 
   // ==================== REIDENTIFICAÇÃO E SESSÃO ====================
 
+  function recordLastSent(text) {
+    ui.lastSent.hidden = false;
+    ui.lastSentText.value = text;
+    ui.copyLastSent.disabled = !text;
+  }
+
+  function resetResponseAudit() {
+    ui.responseAudit.textContent = "não analisada";
+    ui.responseAudit.className = "pill";
+  }
+
+  function auditResponseText(text) {
+    return audit.auditText(text, {
+      enabledEntities: shared.entitySet(state.settings),
+      customTerms: state.customTerms
+    });
+  }
+
+  function renderResponseAudit(audit) {
+    if (!audit.ok) {
+      ui.responseAudit.textContent = "falha local";
+      ui.responseAudit.className = "pill warn";
+      return;
+    }
+    if (audit.findings.length === 0) {
+      ui.responseAudit.textContent = "nenhuma entidade";
+      ui.responseAudit.className = "pill ok";
+      return;
+    }
+    ui.responseAudit.textContent = `${audit.findings.length} achado(s)`;
+    ui.responseAudit.className = "pill warn";
+  }
+
+  function auditLastResponse() {
+    if (!state.adapter) return;
+    const responseText = state.adapter.getLastResponse(document);
+    if (!responseText) {
+      resetResponseAudit();
+      setPanelStatus("Nenhuma resposta encontrada nesta página.", "warn");
+      return;
+    }
+    const audit = auditResponseText(responseText);
+    renderResponseAudit(audit);
+    if (!audit.ok) {
+      setPanelStatus("Não foi possível analisar a resposta localmente.", "error");
+      return;
+    }
+    if (audit.findings.length === 0) {
+      setPanelStatus("Nenhuma entidade detectável na resposta visível. A detecção é heurística.", "ok");
+      return;
+    }
+    setPanelStatus(
+      `Atenção: ${audit.findings.length} entidade(s) detectável(is) na resposta (${audit.labels}). A detecção é heurística.`,
+      "warn"
+    );
+  }
+
   function reidentifyLastResponse() {
     if (!state.adapter) return;
     const responseText = state.adapter.getLastResponse(document);
@@ -897,6 +985,8 @@
       setPanelStatus("Nenhuma resposta encontrada nesta página.", "warn");
       return;
     }
+    const audit = auditResponseText(responseText);
+    renderResponseAudit(audit);
     if (state.session.stats().tokens === 0) {
       ui.response.value = "";
       ui.copyResponse.disabled = true;
@@ -914,7 +1004,13 @@
     }
     ui.response.value = result.text;
     ui.copyResponse.disabled = false;
-    setPanelStatus("Resposta reidentificada apenas neste painel. A página não foi alterada.", "ok");
+    const suffix = audit.ok && audit.findings.length > 0
+      ? ` Atenção: ${audit.findings.length} entidade(s) detectável(is) na resposta original (${audit.labels}).`
+      : "";
+    setPanelStatus(
+      `Resposta reidentificada apenas neste painel. A página não foi alterada.${suffix}`,
+      audit.ok && audit.findings.length > 0 ? "warn" : "ok"
+    );
   }
 
   function clearSession() {
@@ -925,6 +1021,10 @@
     ui.customTerms.value = "";
     ui.response.value = "";
     ui.copyResponse.disabled = true;
+    resetResponseAudit();
+    ui.lastSent.hidden = true;
+    ui.lastSentText.value = "";
+    ui.copyLastSent.disabled = true;
     hidePreviewKeepPanel();
     setPanelStatus("Sessão limpa: mapa, chave HMAC e textos do painel foram descartados.", "ok");
     renderSessionStats();
@@ -1071,6 +1171,13 @@
     const ok = await copyText(ui.output.value, ui.output);
     setPanelStatus(ok ? "Saída validada copiada." : "Não foi possível copiar automaticamente.", ok ? "ok" : "warn");
   });
+
+  ui.copyLastSent.addEventListener("click", async () => {
+    const ok = await copyText(ui.lastSentText.value, ui.lastSentText);
+    setPanelStatus(ok ? "Último texto aplicado copiado." : "Não foi possível copiar automaticamente.", ok ? "ok" : "warn");
+  });
+
+  ui.auditResponse.addEventListener("click", auditLastResponse);
 
   ui.reidentify.addEventListener("click", reidentifyLastResponse);
 
